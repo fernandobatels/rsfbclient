@@ -13,7 +13,7 @@ categories = ["database"]
 license = "MIT"
 
 [dependencies]
-rsfbclient = { version = "0.30.0", path = "../", default-features = false }
+rsfbclient = { version = "0.30.0", path = "../rsfbclient", default-features = false }
 rsfbclient-core = { version = "0.30.0", path = "../rsfbclient-core" }
 r2d2 = "0.8.9"
 
@@ -25,4 +25,4 @@ default=[]
 diesel_pool=["diesel", "rsfbclient-diesel"]
 
 [dev-dependencies]
-rsfbclient = { version = "0.30.0", path = "../", features = ["pure_rust"], default-features = false }
+rsfbclient = { version = "0.30.0", path = "../rsfbclient", features = ["pure_rust"], default-features = false }
