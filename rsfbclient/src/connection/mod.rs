@@ -109,6 +109,7 @@ pub struct Connection<C: FirebirdClient> {
     /// automatically commit and rollback
     pub(crate) in_transaction: bool,
 
+    cleanup_started: bool,
     /// Firebird client
     pub(crate) cli: C,
 
@@ -135,6 +136,7 @@ impl<C: FirebirdClient> Connection<C> {
             def_tr: None,
             paged_statements: Vec::new(),
             in_transaction: false,
+            cleanup_started: false,
             cli,
             def_confs_tr: conf.transaction_conf,
             statement_cancel: None,
@@ -158,6 +160,7 @@ impl<C: FirebirdClient> Connection<C> {
             def_tr: None,
             paged_statements: Vec::new(),
             in_transaction: false,
+            cleanup_started: false,
             cli,
             def_confs_tr: conf.transaction_conf,
             statement_cancel: None,
@@ -178,13 +181,16 @@ impl<C: FirebirdClient> Connection<C> {
 
     /// Close the current connection.
     pub fn close(mut self) -> Result<(), FbError> {
-        let res = self.cleanup_and_detach();
-        mem::forget(self);
-        res
+        self.cleanup_and_detach()
     }
 
     // Cleans up statement cache and releases the database handle
     fn cleanup_and_detach(&mut self) -> Result<(), FbError> {
+        // Explicit close reports the detach result. Drop still releases the
+        // client and its transport without a second protocol cleanup.
+        if mem::replace(&mut self.cleanup_started, true) {
+            return Ok(());
+        }
         if let Some(cancel) = self.statement_cancel.take() {
             cancel.revoke();
         }
