@@ -554,17 +554,17 @@ parse_functions! {
             arg5: *mut ISC_QUAD,
         ) -> ISC_STATUS;
     }
-    // extern "C" {
-    //     pub fn isc_open_blob2(
-    //         arg1: *mut ISC_STATUS,
-    //         arg2: *mut isc_db_handle,
-    //         arg3: *mut isc_tr_handle,
-    //         arg4: *mut isc_blob_handle,
-    //         arg5: *mut ISC_QUAD,
-    //         arg6: ISC_USHORT,
-    //         arg7: *const ISC_UCHAR,
-    //     ) -> ISC_STATUS;
-    // }
+    extern "system" {
+        pub fn isc_open_blob2(
+            status: *mut ISC_STATUS,
+            database: *mut isc_db_handle,
+            transaction: *mut isc_tr_handle,
+            blob: *mut isc_blob_handle,
+            id: *mut ISC_QUAD,
+            bpb_length: ISC_USHORT,
+            bpb: *const ISC_UCHAR,
+        ) -> ISC_STATUS;
+    }
     extern "system" {
         pub fn isc_prepare_transaction2(
             arg1: *mut ISC_STATUS,

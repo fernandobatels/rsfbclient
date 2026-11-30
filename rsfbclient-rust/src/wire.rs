@@ -739,6 +739,16 @@ pub fn open_blob(tr_handle: u32, blob_id: u64) -> Bytes {
     req.freeze()
 }
 
+/// Open a BLOB with an optional server-side conversion filter.
+pub fn open_blob_with_bpb(tr_handle: u32, id: u64, bpb: &[u8]) -> Bytes {
+    let mut req = BytesMut::new();
+    req.put_u32(WireOp::OpenBlob2 as u32);
+    req.put_wire_bytes(bpb);
+    req.put_u32(tr_handle);
+    req.put_u64(id);
+    req.freeze()
+}
+
 /// Get blob segment request. `buffer_length` is how many bytes of framed
 /// segments the server may pack into the response (max [`BLOB_SEGMENT_BUFFER`]).
 pub fn get_segment(blob_handle: u32, buffer_length: u32) -> Bytes {
@@ -1221,6 +1231,8 @@ impl RowSink for ParsedColumnSink<'_> {
 
         self.out.push(ParsedColumn::Blob {
             binary,
+            subtype: var.sqlsubtype,
+            charset: var.scale as u16,
             id,
             col_name: var.alias_name.clone(),
         });
@@ -1591,6 +1603,8 @@ pub enum ParsedColumn {
     Blob {
         /// True if blob type 0
         binary: bool,
+        subtype: i16,
+        charset: u16,
         /// Blob id
         id: BlobId,
         /// Column name
@@ -2339,6 +2353,7 @@ mod tests {
                 binary,
                 id,
                 col_name,
+                ..
             } => {
                 assert!(!binary);
                 assert_eq!(id.0, 0xD4);

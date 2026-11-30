@@ -76,6 +76,28 @@ impl<'c, C: FirebirdClient> Transaction<'c, C> {
         self.data.execute_immediate(self.conn, sql)
     }
 
+    /// Stream a deferred BLOB from this transaction. Locators from other
+    /// transactions, or from before a retaining commit or rollback, are rejected.
+    pub fn stream_blob(
+        &mut self,
+        blob: rsfbclient_core::BlobReference,
+        options: rsfbclient_core::BlobReadOptions,
+        writer: &mut dyn std::io::Write,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<rsfbclient_core::BlobReadSummary, FbError> {
+        if !blob.belongs_to(self.data.blob_scope) {
+            return Err("The BLOB locator does not belong to this transaction".into());
+        }
+        self.conn.cli.stream_blob(
+            &mut self.conn.handle,
+            &mut self.data.handle,
+            blob,
+            options,
+            writer,
+            cancelled,
+        )
+    }
+
     /// Prepare a new statement for execute
     pub fn prepare<'t>(
         &'t mut self,
@@ -262,6 +284,8 @@ impl<C: FirebirdClient> Execute for Transaction<'_, C> {
 pub struct TransactionData<C: FirebirdClient> {
     pub(crate) handle: C::TrHandle,
     pub(crate) configuration: TransactionConfiguration,
+    pub(crate) blob_scope: rsfbclient_core::BlobScope,
+    pub(crate) has_deferred_blobs: bool,
 }
 
 impl<C: FirebirdClient> TransactionData<C>
@@ -284,6 +308,8 @@ where
         Ok(Self {
             handle,
             configuration: confs,
+            blob_scope: rsfbclient_core::BlobScope::default(),
+            has_deferred_blobs: false,
         })
     }
 
@@ -302,13 +328,17 @@ where
     /// Commit the current transaction changes, but allowing to reuse the transaction
     pub fn commit_retaining(&mut self, conn: &mut Connection<C>) -> Result<(), FbError> {
         conn.cli
-            .transaction_operation(&mut self.handle, TrOp::CommitRetaining)
+            .transaction_operation(&mut self.handle, TrOp::CommitRetaining)?;
+        self.blob_scope = rsfbclient_core::BlobScope::default();
+        Ok(())
     }
 
     /// Rollback the current transaction changes, but allowing to reuse the transaction
     pub fn rollback_retaining(&mut self, conn: &mut Connection<C>) -> Result<(), FbError> {
         conn.cli
-            .transaction_operation(&mut self.handle, TrOp::RollbackRetaining)
+            .transaction_operation(&mut self.handle, TrOp::RollbackRetaining)?;
+        self.blob_scope = rsfbclient_core::BlobScope::default();
+        Ok(())
     }
 
     /// Rollback the transaction, invalidating it
