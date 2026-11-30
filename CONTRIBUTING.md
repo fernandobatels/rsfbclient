@@ -1,118 +1,56 @@
 # Contributing to rsfbclient
 
-Currently this github repository is the main place for official discussion (via issues and pull requests)
+This GitHub repository is the main place for discussion, through issues and pull requests.
 
-## Making and suggesting changes
+## Making changes
 
 ### Pull request or issue?
-* For small improvements or obvious bug fixes to code or documentation you can just make a pull request.
- * For larger changes/suggestions that modify the API or bigger architectural changes, open an issue for discussion and feedback.
- * If you believe something should be changed in the crate's meta information (documentation, README.md, CONTRIBUTING.md, etc) you can create an issue for that. If appropriate, please provide links to existing resources that you feel may be useful.
-* Updates to out-of-date information, and small changes to existing files can be submitted directly as a PR.
+* You don't need to open an issue before sending a pull request, not even for larger changes that modify the API or the architecture. The discussion can happen directly in the PR.
+* Issues are still welcome for reporting bugs or suggesting ideas you don't plan to implement yourself. If appropriate, link to existing resources that may be useful.
 
 ### In all cases
-* Please read the section about Github Workflow. It is important that submitted PRs pass our automated tests and are correctly formatted.
-* If you are not sure about something, please check existing documentation before creating a PR or issue.  Since this crate is still fairly young, it is considerate, but not required, to also search for information that has already been discussed in old PRs and issues.
-* Note that this repository holds the source for several crates. If proposed changes are very drastic, it may be appropriate to implement it in a separate crate and/or put it behind a feature gate.
-* You may be asked to write or modify some tests after submitting an issue or PR. We will help with this where we can, if needed. See the section on testing for more information.
+* PRs must pass the automated checks and be formatted with `cargo fmt --all` (see [GitHub workflow](#github-workflow)).
+* Check the existing documentation, issues and PRs before proposing something new.
+* This repository holds several crates. Very drastic changes may fit better in a separate crate or behind a feature gate.
+* You may be asked to write or adjust tests. We will help where we can (see [Testing](#testing)).
 
-### A template for commit messages
-([based on this](https://github.com/torvalds/subsurface-for-dirk/blob/a48494d2fbed58c751e9b7e8fbff88582f9b2d02/README#L88))
+### Keep commits small
+* Avoid giant commits. Each commit should hold one logical change that can be reviewed and understood on its own.
+* Split big work into a sequence of smaller commits (e.g. move files in one commit, change behavior in another), and keep refactors separate from functional changes.
 
-    Header line: explain the commit in one line
+### Stacked pull requests
+* Use stacked PRs whenever possible: break large work into a chain of smaller PRs, each one based on the branch of the previous one, so they can be reviewed and merged in order.
+* This is especially important when you open several PRs at the same time. If they depend on each other, stack them instead of sending independent PRs that repeat the same commits, and mention the order in each PR description.
 
-    Body of commit message is a few lines of text, explaining things in more
-    detail, possibly giving some background about the issue being fixed, etc
-    etc.
+### AI-assisted contributions
+* Contributions written with the help of AI tools are accepted, but commits and PRs must not carry AI banners or tool stamps (e.g. "Generated with ...", session links or similar footers).
+* Crediting the tool with a `Co-Authored-By:` trailer in the commit message is fine.
+* You are responsible for the code you submit: review it, understand it and make sure it passes the tests.
 
-    It is important that the header be one line that is not too long This is
-    because many tools (including github) will show only this line in some
-    parts of their UI
+### API design
+Read [API_DESIGN.md](API_DESIGN.md) before changing the public API. In short: rsfbclient is not a 1:1 mapping of the fbclient API, but an organized Rust client on top of it, and new code is expected to follow the patterns documented there.
 
-    The body of the commit message can be several paragraphs.  Please do
-    proper word-wrap and keep columns shorter than about 74 characters or
-    so.
+### Commit messages
+* Header: one short line summarizing the change.
+* Body: wrapped at about 74 columns, explaining **why** the change was made, not only what changed. Reviewers and your future self can read the diff, but not the reasoning behind it.
+* Lists or per-file notes in the body are welcome when they make the change clearer.
 
-    That way "git log" and other tools will show things nicely even when
-    it's indented.
-
-    For Vim, 'set textwidth=x colorcolumn=x' can be useful here.
-
-    Consider explaining your solution and why you're doing what you're doing,
-    as opposed to only describing what you're doing.
-    Reviewers and your future self can read the commit, but might not
-    understand why a particular solution was implemented.
-
-    You may also choose to organize the body in a more structured way.
-
-    For example:
-
-    src/xyz/module_that_was_changed.rs:
-      * using indentation and bullets/lists
-      * to break down the description by file change
-
-    or
-
-    todo:
-      1. adding
-      2. todo
-      3. items
-
-
-
-
-
-
-## Github workflow
-This repository uses Github actions. Upon submitting a pull request, it will automatically:
-* Check that code formatting in the PR commit agrees with the output of `cargo fmt --all`
-* Run all tests  from rust modules declared at the bottom of `rsfbclient/src/tests/mod.rs`. These tests are run for many different combinations of platform and Firebird configurations.
-
-You can (and should) run these tests for your configuration using the command `cargo test -p rsfbclient -- --test-threads 1`
-
-See the section on testing for more information.
+## GitHub workflow
+Every pull request runs GitHub Actions that:
+* Check that formatting matches `cargo fmt --all`.
+* Run the tests declared at the bottom of `rsfbclient/src/tests/mod.rs` (and the tests of the other crates) against several platforms and Firebird versions.
 
 ## Testing
-### Setting up a test database `test.fdb`
-  * To set up a Firebird database for testing you will need to install the Firebird server. This process may vary by platform.
-  * With a version of the server installed, you will need create a empty database named 'test.fdb'. 
+* Install a Firebird server and create an empty database named `test.fdb`.
+* Run the tests with `cargo test -p rsfbclient -- --test-threads 1`.
 
-### Notes about running the tests
-#### TL;DR
-Run `cargo test -p rsfbclient -- --test-threads 1` for testing. Running only `cargo test` may cause tests to fail when they should not.
-#### Details
-`cargo  test`, by default, runs tests in parallel when it is able.
-This can cause problems in our case, due to concurrent database transactions competing for database resources, such as trying to drop a table while it is locked by another transaction.
-Therefore, it is not expected that all tests will pass unless invoking `cargo test` as `cargo test -- --test-threads 1` to make the tests run non-concurrently and in a single thread. This is the command used by the github workflow for testing.
-
-It is possible that in the future we will implement better support for parallel transactions in testing.
-
-### Improvements of the testing experience
-We currently have an issue for discussing improvements to test development: #59
-
-## Short term roadmap
-  * Stabilize the high level API  and default high level implementation
-  * Improve the pure rust client and Firebird wire protocol implementation
-  * Integrate with existing database-agnostic crates (query builders, ORMs, etc)
-  * Develop adapters and tooling for working with/migrating from other programming languages
+The tests share the same database, so running them in parallel makes concurrent transactions compete for resources (e.g. dropping a table locked by another test). Plain `cargo test` may fail for that reason; the single-thread command above is the same one used by CI.
 
 ## Supported use cases
-For now, this crate is mostly geared towards migration of old applications that use Firebird.
-We don't imagine anyone writing a new e-commerce site using Rust and Firebird, but if you are doing such a thing, or have other use specific cases in mind, please let us know.
+This crate is mostly geared towards applications that use Firebird, often while migrating from older stacks. If you have other use cases in mind, please let us know.
 
 ## Notes for those coming from other programming languages
-It's recognized here that users of the Firebird database are most likely to also be users of several other languages (C#, Pascal variants, Java, C++), and possibly be working with older versions of the database.
+Firebird users often also work with C#, Pascal variants, Java or C++, and possibly with older versions of the database. Your knowledge about Firebird is very welcome: even if you aren't comfortable writing Rust yet, you can help with documentation about Firebird internals, which is hard to find.
 
-Your contributions and expertise about Firebird are very much welcome.
-Even if you aren't yet comfortable submitting Rust code, it might be possible for you to help with documentation if you have some arcane knowledge about Firebird internals, since this information is a bit hard to find.
-
-Currently we have a single issue for questions and answers about the internals of clients here: #62
-
-## Notes for users of non-english spoken languages
-Due to its history Firebird finds much of its usage among users where English is not an official language.
-Although English is typically considered the lingua-franca of software development, there is a desire to translate resources around this crate into languages where Firebird finds high usage.
-Portuguese is the most desired at present, since many of the current contributors are from Brasil.
-
-Unfortunately the tooling for automated documentation generation in the rust ecosystem does not easily support localization to multiple languages.
-
-If you have any suggestions to help, or are interested in doing manual translation, please let us know.
+## Notes for non-English speakers
+Firebird is widely used where English is not an official language, and many contributors are from Brazil. There is interest in translating resources around this crate, especially to Portuguese. Rust's documentation tooling does not support localization easily, so if you have suggestions or want to help with manual translation, please let us know.
