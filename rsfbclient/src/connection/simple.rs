@@ -332,6 +332,19 @@ impl SimpleConnection {
         }
     }
 
+    /// Release cached prepared statements without changing the transaction
+    /// or configured cache capacity.
+    pub fn clear_statement_cache(&mut self) -> Result<(), FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.clear_statement_cache(),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.clear_statement_cache(),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.clear_statement_cache(),
+        }
+    }
+
     /// Prepare a statement without executing it and return its server classification.
     pub fn prepare_statement_type(
         &mut self,
