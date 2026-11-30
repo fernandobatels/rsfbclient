@@ -26,6 +26,8 @@ use rsfbclient_core::*;
 
 #[path = "array_wire.rs"]
 mod array_wire;
+#[path = "blob_wire.rs"]
+mod blob_wire;
 
 type RustDbHandle = DbHandle;
 type RustTrHandle = TrHandle;
@@ -122,6 +124,7 @@ enum Framed {
 pub struct RustFbClient {
     conn: Option<FirebirdWireConnection>,
     charset: Charset,
+    blob_fetch: BlobFetchMode,
 }
 
 /// Required configuration for an attachment with the pure rust client
@@ -198,6 +201,7 @@ pub struct StmtHandleData {
     /// case) fetch decodes rows straight into `Vec<Column>`, skipping the second
     /// buffer and the per-column move loop.
     has_blob: bool,
+    blob_fetch: BlobFetchMode,
 }
 
 impl RustFbClient {
@@ -206,6 +210,7 @@ impl RustFbClient {
         Self {
             conn: None,
             charset,
+            blob_fetch: BlobFetchMode::Eager,
         }
     }
     /// Clone the transport handle for shutting down a disposable connection.
@@ -362,6 +367,24 @@ impl FirebirdClientSqlOps for RustFbClient {
     type DbHandle = RustDbHandle;
     type TrHandle = RustTrHandle;
     type StmtHandle = StmtHandleData;
+
+    fn set_blob_fetch_mode(&mut self, mode: BlobFetchMode) -> Result<(), FbError> {
+        self.blob_fetch = mode;
+        Ok(())
+    }
+
+    fn stream_blob(
+        &mut self,
+        _db: &mut Self::DbHandle,
+        tr: &mut Self::TrHandle,
+        blob: BlobReference,
+        options: BlobReadOptions,
+        writer: &mut dyn std::io::Write,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<BlobReadSummary, FbError> {
+        let conn = self.conn.as_mut().ok_or("Firebird is not attached")?;
+        blob_wire::stream(conn, tr, blob, options, writer, cancelled)
+    }
 
     fn read_array(
         &mut self,
@@ -562,6 +585,7 @@ impl FirebirdClientSqlOps for RustFbClient {
         stmt_handle: &mut Self::StmtHandle,
         params: Vec<SqlType>,
     ) -> Result<usize, FbError> {
+        stmt_handle.blob_fetch = self.blob_fetch;
         self.conn
             .as_mut()
             .map(|conn| conn.execute(tr_handle, stmt_handle, &params))
@@ -575,6 +599,7 @@ impl FirebirdClientSqlOps for RustFbClient {
         stmt_handle: &mut Self::StmtHandle,
         params: Vec<SqlType>,
     ) -> Result<(), FbError> {
+        stmt_handle.blob_fetch = self.blob_fetch;
         self.conn
             .as_mut()
             .map(|conn| conn.execute_cursor(tr_handle, stmt_handle, &params))
@@ -588,6 +613,7 @@ impl FirebirdClientSqlOps for RustFbClient {
         stmt_handle: &mut Self::StmtHandle,
         params: Vec<SqlType>,
     ) -> Result<Vec<Column>, FbError> {
+        stmt_handle.blob_fetch = self.blob_fetch;
         self.conn
             .as_mut()
             .map(|conn| conn.execute2(tr_handle, stmt_handle, &params))
@@ -1205,6 +1231,7 @@ impl FirebirdWireConnection {
                 cursor_eof: false,
                 fetch_error: None,
                 has_blob,
+                blob_fetch: BlobFetchMode::Eager,
             },
         ))
     }
@@ -1259,7 +1286,10 @@ impl FirebirdWireConnection {
             &params.blr,
             &params.values,
             self.version,
-            self.inline_blob_size,
+            match stmt_handle.blob_fetch {
+                BlobFetchMode::Eager => self.inline_blob_size,
+                BlobFetchMode::Deferred => 0,
+            },
         ))?;
         self.socket.flush()?;
 
@@ -1320,7 +1350,10 @@ impl FirebirdWireConnection {
             &params.values,
             &stmt_handle.blr,
             self.version,
-            self.inline_blob_size,
+            match stmt_handle.blob_fetch {
+                BlobFetchMode::Eager => self.inline_blob_size,
+                BlobFetchMode::Deferred => 0,
+            },
         ))?;
         self.socket.flush()?;
 
@@ -1339,7 +1372,7 @@ impl FirebirdWireConnection {
         // Only now, with the response above fully consumed, is it safe to run the
         // extra round-trips a blob column needs: issuing them earlier would read
         // the blob replies from behind the still-unparsed bytes of this response.
-        let mut rows = self.resolve_blobs(tr_handle, vec![parsed_cols])?;
+        let mut rows = self.resolve_blobs(tr_handle, vec![parsed_cols], stmt_handle.blob_fetch)?;
 
         Ok(rows.pop().unwrap_or_default())
     }
@@ -1516,9 +1549,11 @@ impl FirebirdWireConnection {
 
         // All blobs of the batch in a few pipelined round trips, instead of
         // open + get_segment… + close per blob.
-        stmt_handle
-            .prefetched
-            .extend(self.resolve_blobs(tr_handle, rows)?);
+        stmt_handle.prefetched.extend(self.resolve_blobs(
+            tr_handle,
+            rows,
+            stmt_handle.blob_fetch,
+        )?);
 
         Ok(())
     }
@@ -1549,6 +1584,7 @@ impl FirebirdWireConnection {
         &mut self,
         tr_handle: &mut TrHandle,
         rows: Vec<Vec<ParsedColumn>>,
+        mode: BlobFetchMode,
     ) -> Result<Vec<Vec<Column>>, FbError> {
         /// A blob cell waiting for its data
         struct Pending {
@@ -1568,9 +1604,20 @@ impl FirebirdWireConnection {
                     ParsedColumn::Complete(c) => cols.push(c),
                     ParsedColumn::Blob {
                         binary,
+                        subtype,
+                        charset,
                         id,
                         col_name,
                     } => {
+                        if mode == BlobFetchMode::Deferred {
+                            cols.push(Column::with_scale(
+                                col_name,
+                                ibase::SQL_BLOB,
+                                charset as i16,
+                                SqlType::BlobRef(BlobReference::new(id.0, subtype, charset)),
+                            ));
+                            continue;
+                        }
                         pending.push(Pending {
                             row,
                             col,
@@ -1851,6 +1898,18 @@ impl FirebirdWireConnection {
         let resp = self.read_response()?;
 
         Ok(BlobHandle(resp.handle))
+    }
+
+    fn open_blob_with_bpb(
+        &mut self,
+        tr: &mut TrHandle,
+        id: BlobId,
+        bpb: &[u8],
+    ) -> Result<BlobHandle, FbError> {
+        self.socket
+            .write_all(&open_blob_with_bpb(tr.0, id.0, bpb))?;
+        self.socket.flush()?;
+        Ok(BlobHandle(self.read_response()?.handle))
     }
 
     /// Get a blob segment, returns the bytes and true if there is more data.
@@ -3029,6 +3088,7 @@ mod pipeline_tests {
             fetch_error: None,
             cursor_eof: false,
             has_blob: true,
+            blob_fetch: BlobFetchMode::Eager,
         }
     }
 
@@ -3423,6 +3483,7 @@ mod cursor_execution_tests {
                 cursor_eof: true,
                 fetch_error: Some("previous fetch failed".into()),
                 has_blob: false,
+                blob_fetch: BlobFetchMode::Eager,
             };
             let result = conn.execute_cursor(&mut TrHandle(7), &mut stmt, &[]);
             assert_eq!(result.is_err(), fail);

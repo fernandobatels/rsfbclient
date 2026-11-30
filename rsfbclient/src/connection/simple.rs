@@ -7,7 +7,10 @@ use super::{paged::PageConnection, ArrayReadContext};
 use crate::{
     Connection, Execute, FbError, FromRow, IntoParams, PagedQuery, PausedPagedQuery, Queryable,
 };
-use rsfbclient_core::{StmtType, TransactionConfiguration};
+use rsfbclient_core::{
+    BlobFetchMode, BlobReadOptions, BlobReadSummary, BlobReference, StmtType,
+    TransactionConfiguration,
+};
 
 #[cfg(feature = "linking")]
 use rsfbclient_native::DynLink;
@@ -23,6 +26,16 @@ use std::convert::{From, TryFrom};
 pub trait QueryCursor {
     fn fetch(&mut self) -> Result<Option<crate::Row>, FbError>;
     fn array_reader(&mut self) -> &mut dyn ArrayReadContext;
+    /// Read a deferred BLOB using this cursor's transaction.
+    fn stream_blob(
+        &mut self,
+        _blob: BlobReference,
+        _options: BlobReadOptions,
+        _writer: &mut dyn std::io::Write,
+        _cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<BlobReadSummary, FbError> {
+        Err("This cursor does not support deferred BLOBs".into())
+    }
 }
 
 impl<C: rsfbclient_core::FirebirdClient> QueryCursor
@@ -34,6 +47,16 @@ impl<C: rsfbclient_core::FirebirdClient> QueryCursor
 
     fn array_reader(&mut self) -> &mut dyn ArrayReadContext {
         self.tr
+    }
+
+    fn stream_blob(
+        &mut self,
+        blob: BlobReference,
+        options: BlobReadOptions,
+        writer: &mut dyn std::io::Write,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<BlobReadSummary, FbError> {
+        self.tr.stream_blob(blob, options, writer, cancelled)
     }
 }
 
@@ -67,6 +90,41 @@ pub struct SimpleConnection {
 }
 
 impl SimpleConnection {
+    /// Enable deferred BLOBs for new statements in an explicit transaction.
+    /// Returns the previous mode.
+    pub fn set_blob_fetch_mode(&mut self, mode: BlobFetchMode) -> Result<BlobFetchMode, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.set_blob_fetch_mode(mode),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.set_blob_fetch_mode(mode),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.set_blob_fetch_mode(mode),
+        }
+    }
+
+    /// Stream a BLOB from the explicit transaction that fetched it.
+    pub fn stream_blob(
+        &mut self,
+        blob: BlobReference,
+        options: BlobReadOptions,
+        writer: &mut dyn std::io::Write,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<BlobReadSummary, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => {
+                c.stream_blob(blob, options, writer, cancelled)
+            }
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => {
+                c.stream_blob(blob, options, writer, cancelled)
+            }
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.stream_blob(blob, options, writer, cancelled),
+        }
+    }
+
     /// Read prepared column names and stream rows from the same SELECT.
     pub fn with_query_cursor<T>(
         &mut self,

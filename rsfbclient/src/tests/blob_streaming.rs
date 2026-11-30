@@ -1,0 +1,119 @@
+mk_tests_default! {
+    use crate::{
+        BlobFetchMode, BlobReadOptions, BlobReference, FbError, Queryable, SimpleConnection,
+    };
+
+    #[test]
+    fn streams_deferred_binary_blobs_in_the_owning_transaction() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().connect()?.into();
+        let sql = "SELECT CAST(? AS BLOB SUB_TYPE BINARY) FROM RDB$DATABASE";
+        let payload: Vec<u8> = (0..97).collect::<Vec<_>>().repeat(2300);
+        assert!(conn.set_blob_fetch_mode(BlobFetchMode::Deferred).is_err());
+        let eager: Option<(Vec<u8>,)> = conn.query_first(sql, (payload.clone(),))?;
+        assert_eq!(eager.unwrap().0, payload);
+
+        conn.begin_transaction()?;
+        assert_eq!(conn.set_blob_fetch_mode(BlobFetchMode::Deferred)?, BlobFetchMode::Eager);
+        let (blob,): (BlobReference,) = conn.query_first(sql, (payload.clone(),))?.unwrap();
+        assert!(!blob.is_text());
+        let mut preview = Vec::new();
+        let limited = conn.stream_blob(
+            blob,
+            BlobReadOptions { max_bytes: Some(111), text_utf8: false },
+            &mut preview,
+            &mut || false,
+        )?;
+        assert_eq!(preview, payload[..111]);
+        assert_eq!(limited.bytes, 111);
+        assert!(!limited.complete);
+
+        let mut sink = Vec::new();
+        assert!(conn.stream_blob(blob, BlobReadOptions::default(), &mut sink, &mut || true).is_err());
+        assert!(sink.is_empty());
+        struct RejectWrites;
+        impl std::io::Write for RejectWrites {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(conn.stream_blob(
+            blob, BlobReadOptions::default(), &mut RejectWrites, &mut || false,
+        ).is_err());
+        let all = conn.stream_blob(blob, BlobReadOptions::default(), &mut sink, &mut || false)?;
+        assert_eq!(all.bytes, payload.len() as u64);
+        assert!(all.complete);
+        assert_eq!(sink, payload);
+
+        let mut other: SimpleConnection = cbuilder().connect()?.into();
+        other.begin_transaction()?;
+        assert!(other.stream_blob(blob, BlobReadOptions::default(), &mut sink, &mut || false).is_err());
+        other.rollback()?;
+        conn.rollback_retaining()?;
+        assert!(conn.stream_blob(blob, BlobReadOptions::default(), &mut sink, &mut || false).is_err());
+        conn.rollback()?;
+        let eager: Option<(Vec<u8>,)> = conn.query_first(sql, (payload.clone(),))?;
+        assert_eq!(eager.unwrap().0, payload);
+        Ok(())
+    }
+
+    #[test]
+    fn retaining_a_transaction_invalidates_paused_deferred_blob_cursors() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().connect()?.into();
+        conn.begin_transaction()?;
+        conn.set_blob_fetch_mode(BlobFetchMode::Deferred)?;
+        let mut page = conn.query_paged(
+            "SELECT CAST('abc' AS BLOB SUB_TYPE BINARY) FROM RDB$DATABASE UNION ALL              SELECT CAST('def' AS BLOB SUB_TYPE BINARY) FROM RDB$DATABASE",
+            Vec::new(),
+        )?;
+        let (rows, more) = page.fetch(1)?;
+        assert!(more);
+        let blob: BlobReference = rows[0].get(0)?;
+        let paused = page.pause();
+        assert_eq!(conn.set_blob_fetch_mode(BlobFetchMode::Eager)?, BlobFetchMode::Deferred);
+        let mut sink = Vec::new();
+        conn.stream_blob(blob, BlobReadOptions::default(), &mut sink, &mut || false)?;
+        assert_eq!(sink, b"abc");
+        conn.commit_retaining()?;
+        assert!(conn.resume_paged_query(paused).fetch(1).is_err());
+        assert!(conn.stream_blob(blob, BlobReadOptions::default(), &mut sink, &mut || false).is_err());
+        conn.rollback()
+    }
+
+    #[test]
+    fn streams_transcoded_text_and_keeps_null_distinct_from_empty() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().charset(crate::charset::ISO_8859_1).connect()?.into();
+        conn.begin_transaction()?;
+        conn.set_blob_fetch_mode(BlobFetchMode::Deferred)?;
+        conn.with_query_cursor(
+            "SELECT CAST('té' AS BLOB SUB_TYPE TEXT CHARACTER SET ISO8859_1),              CAST('' AS BLOB SUB_TYPE BINARY), CAST(NULL AS BLOB SUB_TYPE BINARY) FROM RDB$DATABASE",
+            |_, cursor| {
+                let row = cursor.fetch()?.unwrap();
+                let blob: BlobReference = row.get(0)?;
+                assert!(blob.is_text());
+                let mut raw = Vec::new();
+                cursor.stream_blob(blob, BlobReadOptions::default(), &mut raw, &mut || false)?;
+                assert_eq!(raw, b"t\xe9");
+                let mut utf8 = Vec::new();
+                cursor.stream_blob(
+                    blob,
+                    BlobReadOptions { text_utf8: true, max_bytes: None },
+                    &mut utf8,
+                    &mut || false,
+                )?;
+                assert_eq!(utf8, "té".as_bytes());
+                let empty: BlobReference = row.get(1)?;
+                let mut sink = Vec::new();
+                let summary = cursor.stream_blob(empty, BlobReadOptions::default(), &mut sink, &mut || false)?;
+                assert!(summary.complete);
+                assert!(sink.is_empty());
+                assert_eq!(row.get::<Option<BlobReference>>(2)?, None);
+                Ok(())
+            },
+        )?;
+        conn.rollback()
+    }
+}

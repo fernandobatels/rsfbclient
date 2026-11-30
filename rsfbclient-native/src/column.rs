@@ -8,7 +8,9 @@ use rsfbclient_core::{charset::OCTETS_CHARSET_ID, Charset, Column, FbError, SqlT
 use std::{mem, result::Result, sync::Arc};
 
 use crate::{ibase, ibase::IBase, status::Status, varchar::Varchar};
-use rsfbclient_core::FixedDecimal;
+use rsfbclient_core::{
+    BlobFetchMode, BlobReadOptions, BlobReadSummary, BlobReference, FixedDecimal,
+};
 
 use ColumnBufferData::*;
 
@@ -254,6 +256,7 @@ impl ColumnBuffer {
         tr: &mut ibase::isc_tr_handle,
         ibase: &T,
         charset: &Charset,
+        blob_fetch: BlobFetchMode,
     ) -> Result<Column, FbError> {
         if *self.nullind != 0 {
             let mut column = Column::with_scale(
@@ -291,6 +294,14 @@ impl ColumnBuffer {
 
             Timestamp(ts) => SqlType::Timestamp(rsfbclient_core::date_time::decode_timestamp(**ts)),
 
+            BlobText(b) | BlobBinary(b) if blob_fetch == BlobFetchMode::Deferred => {
+                let id = (u64::from(b.gds_quad_high as u32) << 32) | u64::from(b.gds_quad_low);
+                SqlType::BlobRef(BlobReference::new(
+                    id,
+                    self.raw_subtype,
+                    self.raw_scale as u16,
+                ))
+            }
             BlobText(b) => SqlType::Text(blobtext_to_string(**b, db, tr, ibase, charset)?),
 
             BlobBinary(b) => SqlType::Binary(blobbinary_to_vec(**b, db, tr, ibase)?),
@@ -500,78 +511,156 @@ fn read_segments<T: IBase>(
         .map_or(256, |len| len.min(MAX_INITIAL_CAPACITY) as usize);
     let mut blob_bytes = Vec::with_capacity(capacity);
 
-    // Completed segments of a segmented blob (`isc_segment` means the segment did not fit
-    // the buffer and continues in the next call), and calls in a row that brought nothing
-    // from a stream blob
-    let mut segments: u64 = 0;
-    let mut empty_calls: u32 = 0;
+    transfer_segments(
+        handle,
+        status,
+        ibase,
+        info,
+        &mut blob_bytes,
+        None,
+        &mut || false,
+    )?;
+    Ok(blob_bytes)
+}
+
+/// Read a BLOB through the same bounded segment loop used by eager reads.
+pub(crate) fn stream_blob<T: IBase>(
+    db: &mut ibase::isc_db_handle,
+    tr: &mut ibase::isc_tr_handle,
+    ibase: &T,
+    blob: BlobReference,
+    options: BlobReadOptions,
+    writer: &mut dyn std::io::Write,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<BlobReadSummary, FbError> {
+    if cancelled() {
+        return Err("BLOB read cancelled".into());
+    }
+    let bpb = options.parameter_buffer(blob)?;
+    let id = blob.id();
+    let mut id = ibase::GDS_QUAD_t {
+        gds_quad_high: (id >> 32) as i32,
+        gds_quad_low: id as u32,
+    };
+    let mut status = Status::default();
+    let mut handle = 0;
+    let opened = unsafe {
+        ibase.isc_open_blob2()(
+            status.as_mut_ptr(),
+            db,
+            tr,
+            &mut handle,
+            &mut id,
+            bpb.len() as u16,
+            bpb.as_ptr(),
+        )
+    };
+    if opened != 0 {
+        return Err(status.as_error(ibase));
+    }
+
+    let result = blob_info(&mut handle, &mut status, ibase).and_then(|info| {
+        transfer_segments(
+            &mut handle,
+            &mut status,
+            ibase,
+            info,
+            writer,
+            options.max_bytes,
+            cancelled,
+        )
+    });
+    let closed = unsafe { ibase.isc_close_blob()(status.as_mut_ptr(), &mut handle) };
+    let summary = result?;
+    if closed != 0 {
+        return Err(status.as_error(ibase));
+    }
+    Ok(summary)
+}
+
+fn transfer_segments<T: IBase>(
+    handle: &mut ibase::isc_blob_handle,
+    status: &mut Status,
+    ibase: &T,
+    info: BlobInfo,
+    writer: &mut dyn std::io::Write,
+    limit: Option<usize>,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<BlobReadSummary, FbError> {
+    let mut bytes = 0u64;
+    let mut segments = 0u64;
+    let mut empty_calls = 0u32;
+    let mut buffer = [0u8; 32765];
 
     loop {
-        let mut blob_seg_loaded: u16 = 0;
-        let mut blob_seg_slice = [0_u8; 255];
-
-        let blob_stat = unsafe {
+        if cancelled() {
+            return Err("BLOB read cancelled".into());
+        }
+        let remaining =
+            limit.map(|limit| limit.saturating_sub(usize::try_from(bytes).unwrap_or(usize::MAX)));
+        let requested = remaining.map_or(buffer.len(), |n| buffer.len().min(n.saturating_add(1)));
+        let mut loaded = 0u16;
+        let code = unsafe {
             ibase.isc_get_segment()(
-                &mut status[0],
+                status.as_mut_ptr(),
                 handle,
-                &mut blob_seg_loaded,
-                blob_seg_slice.len() as u16,
-                blob_seg_slice.as_mut_ptr() as *mut std::os::raw::c_char,
+                &mut loaded,
+                requested as u16,
+                buffer.as_mut_ptr().cast(),
             )
         };
-
-        let segment_complete = if blob_stat == 0 {
-            true
-        } else if blob_stat == ibase::isc_segment as ibase::ISC_STATUS {
-            false
-        } else if blob_stat == ibase::isc_segstr_eof as ibase::ISC_STATUS {
-            break;
-        } else {
+        let eof = code == ibase::isc_segstr_eof as ibase::ISC_STATUS;
+        if code != 0 && !eof && code != ibase::isc_segment as ibase::ISC_STATUS {
             return Err(status.as_error(ibase));
-        };
-
-        let loaded = usize::from(blob_seg_loaded).min(blob_seg_slice.len());
-        blob_bytes.extend_from_slice(&blob_seg_slice[..loaded]);
-
+        }
+        let loaded = usize::from(loaded);
+        if loaded > requested {
+            return Err("Firebird returned an oversized BLOB segment".into());
+        }
+        let count = remaining.map_or(loaded, |n| n.min(loaded));
+        bytes = bytes
+            .checked_add(count as u64)
+            .ok_or("BLOB byte counter overflow")?;
         if let Some(total) = info.total_length {
-            if blob_bytes.len() as u64 > total.saturating_mul(LENGTH_ESTIMATE_FACTOR) {
+            if bytes > total.saturating_mul(LENGTH_ESTIMATE_FACTOR) {
                 return Err(runaway(format!(
-                    "{} bytes were read from a blob that reports {} bytes",
-                    blob_bytes.len(),
-                    total
+                    "{bytes} bytes were read from a blob that reports {total} bytes"
                 )));
             }
         }
+        if count > 0 {
+            writer.write_all(&buffer[..count])?;
+        }
+        if count < loaded || eof {
+            return Ok(BlobReadSummary {
+                bytes,
+                complete: count == loaded,
+            });
+        }
 
         match info.stream {
-            Some(false) if segment_complete => {
+            Some(false) if code == 0 => {
                 segments += 1;
-
-                if let Some(count) = info.num_segments {
-                    if segments > count {
+                if let Some(expected) = info.num_segments {
+                    if segments > expected {
                         return Err(runaway(format!(
-                            "{} segments were read from a blob that reports {} segments",
-                            segments, count
+                            "{segments} segments were read from a blob that reports {expected} segments"
                         )));
                     }
                 }
             }
-            Some(true) if loaded == 0 => {
+            Some(false) => {}
+            _ if loaded == 0 => {
                 empty_calls += 1;
-
                 if empty_calls > MAX_EMPTY_STREAM_CALLS {
                     return Err(runaway(format!(
-                        "{} calls in a row brought nothing from a stream blob",
-                        empty_calls
+                        "{empty_calls} calls in a row brought nothing from a stream blob"
                     )));
                 }
             }
-            Some(true) => empty_calls = 0,
-            _ => {}
+            _ => empty_calls = 0,
         }
     }
-
-    Ok(blob_bytes)
 }
 
 /// The client library handed back more than the blob has and did not signal its end

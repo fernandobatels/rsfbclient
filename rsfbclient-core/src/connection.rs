@@ -65,6 +65,27 @@ pub trait FirebirdClientSqlOps {
     /// A statement handle
     type StmtHandle: Send;
 
+    /// Choose how newly executed statements return BLOB columns.
+    fn set_blob_fetch_mode(&mut self, mode: BlobFetchMode) -> Result<(), FbError> {
+        match mode {
+            BlobFetchMode::Eager => Ok(()),
+            BlobFetchMode::Deferred => Err("This client does not support deferred BLOBs".into()),
+        }
+    }
+
+    /// Stream a BLOB belonging to these database and transaction handles.
+    fn stream_blob(
+        &mut self,
+        _db: &mut Self::DbHandle,
+        _tr: &mut Self::TrHandle,
+        _blob: BlobReference,
+        _options: BlobReadOptions,
+        _writer: &mut dyn std::io::Write,
+        _cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<BlobReadSummary, FbError> {
+        Err("This client does not support streaming BLOBs".into())
+    }
+
     /// Start a new transaction, with the specified transaction parameter buffer
     fn begin_transaction(
         &mut self,
