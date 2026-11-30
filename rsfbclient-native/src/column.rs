@@ -28,6 +28,7 @@ pub enum ColumnBufferData {
     Float(Box<f64>),
     /// Coerces to Timestamp
     Timestamp(Box<ibase::ISC_TIMESTAMP>),
+    ZonedTimestamp(Box<rsfbclient_core::ZonedTimestamp>),
     /// Coerces to Blob sub_type 1
     BlobText(Box<ibase::GDS_QUAD_t>),
     /// Coerces to Blob sub_type 0
@@ -45,6 +46,7 @@ impl ColumnBufferData {
             Int128(i) => i.as_mut() as *mut i128 as _,
             Float(f) => &**f as *const _ as _,
             Timestamp(ts) => &**ts as *const _ as _,
+            ZonedTimestamp(ts) => std::ptr::from_mut(ts.as_mut()).cast(),
             BlobText(bid) => &**bid as *const _ as _,
             BlobBinary(bid) => &**bid as *const _ as _,
             Boolean(b) => &**b as *const _ as _,
@@ -115,6 +117,15 @@ impl ColumnBuffer {
         name: Option<String>,
         charset: &Charset,
     ) -> Result<Self, FbError> {
+        Self::from_xsqlvar_with_options(var, name, charset, false)
+    }
+
+    pub(crate) fn from_xsqlvar_with_options(
+        var: &mut ibase::XSQLVAR,
+        name: Option<String>,
+        charset: &Charset,
+        exact_zoned_timestamps: bool,
+    ) -> Result<Self, FbError> {
         // Remove nullable type indicator
         let sqltype = var.sqltype & (!1);
         let sqlsubtype = var.sqlsubtype;
@@ -166,6 +177,12 @@ impl ColumnBuffer {
                 } else {
                     Text(buffer)
                 }
+            }
+
+            ibase::SQL_TIMESTAMP_TZ if exact_zoned_timestamps => {
+                var.sqllen = mem::size_of::<rsfbclient_core::ZonedTimestamp>() as i16;
+                var.sqltype = ibase::SQL_TIMESTAMP_TZ_EX as i16 + 1;
+                ZonedTimestamp(Box::default())
             }
 
             ibase::SQL_TIMESTAMP_TZ | ibase::SQL_TIME_TZ | ibase::SQL_DEC16 | ibase::SQL_DEC34 => {
@@ -290,6 +307,7 @@ impl ColumnBuffer {
             Float(f) => SqlType::Floating(**f),
 
             Timestamp(ts) => SqlType::Timestamp(rsfbclient_core::date_time::decode_timestamp(**ts)),
+            ZonedTimestamp(ts) => SqlType::ZonedTimestamp(**ts),
 
             BlobText(b) => SqlType::Text(blobtext_to_string(**b, db, tr, ibase, charset)?),
 

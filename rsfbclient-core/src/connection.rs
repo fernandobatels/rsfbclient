@@ -88,6 +88,11 @@ pub trait FirebirdClientSqlOps {
         sql: &str,
     ) -> Result<(), FbError>;
 
+    /// Opt into returning Firebird zoned timestamps as their exact UTC and zone fields.
+    fn set_exact_zoned_timestamps(&mut self) -> Result<(), FbError> {
+        Err("This client does not support exact zoned timestamps".into())
+    }
+
     /// Allocate and prepare a statement
     /// Returns the statement type and handle
     fn prepare_statement(

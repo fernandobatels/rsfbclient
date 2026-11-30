@@ -1708,6 +1708,8 @@ pub mod blr {
     pub const DOUBLE: u8 = 27;
     pub const D_FLOAT: u8 = 11;
     pub const TIMESTAMP: u8 = 35;
+    pub const TIMESTAMP_TZ: u8 = 29;
+    pub const TIMESTAMP_TZ_EX: u8 = 31;
     pub const VARYING: u8 = 37;
     pub const VARYING2: u8 = 38; /* added in 3.2 JPN */
     pub const BLOB: u16 = 261;
