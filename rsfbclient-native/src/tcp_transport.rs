@@ -1,6 +1,4 @@
-//! Keep the peer of the native client's socket under our control. Firebird's
-//! forced abort closes its own descriptor while a different thread is still
-//! polling it. On macOS the blocked call can then fail to wake up.
+//! A private TCP relay whose peer can be closed to wake a blocked native client.
 
 use std::{
     io,
