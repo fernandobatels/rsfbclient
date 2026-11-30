@@ -66,9 +66,9 @@ Currently this github repository is the main place for official discussion (via 
 ## Github workflow
 This repository uses Github actions. Upon submitting a pull request, it will automatically:
 * Check that code formatting in the PR commit agrees with the output of `cargo fmt --all`
-* Run all tests  from rust modules declared at the bottom of `src/tests/mod.rs`. These tests are run for many different combinations of platform and Firebird configurations.
+* Run all tests  from rust modules declared at the bottom of `rsfbclient/src/tests/mod.rs`. These tests are run for many different combinations of platform and Firebird configurations.
 
-You can (and should) run these tests for your configuration using the command `cargo test -- --test-threads 1`
+You can (and should) run these tests for your configuration using the command `cargo test -p rsfbclient -- --test-threads 1`
 
 See the section on testing for more information.
 
@@ -79,7 +79,7 @@ See the section on testing for more information.
 
 ### Notes about running the tests
 #### TL;DR
-Run `cargo test -- --test-threads 1` for testing. Running only `cargo test` may cause tests to fail when they should not.
+Run `cargo test -p rsfbclient -- --test-threads 1` for testing. Running only `cargo test` may cause tests to fail when they should not.
 #### Details
 `cargo  test`, by default, runs tests in parallel when it is able.
 This can cause problems in our case, due to concurrent database transactions competing for database resources, such as trying to drop a table while it is locked by another transaction.
