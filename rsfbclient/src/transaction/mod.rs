@@ -141,11 +141,12 @@ where
     }
 }
 
-impl<'c, C: FirebirdClient> Queryable for Transaction<'c, C> {
-    fn query_iter<'a, P, R>(
+impl<'c, C: FirebirdClient> Transaction<'c, C> {
+    pub(crate) fn query_iter_with_columns<'a, P, R>(
         &'a mut self,
         sql: &str,
         params: P,
+        columns: Option<&mut Vec<String>>,
     ) -> Result<Box<dyn Iterator<Item = Result<R, FbError>> + 'a>, FbError>
     where
         P: IntoParams,
@@ -161,6 +162,12 @@ impl<'c, C: FirebirdClient> Queryable for Transaction<'c, C> {
             .query(self.conn, &mut self.data, params)
         {
             Ok(_) => {
+                if let Some(columns) = columns {
+                    *columns = self
+                        .conn
+                        .cli
+                        .output_column_names(&stmt_cache_data.stmt.handle);
+                }
                 let iter = StmtIter {
                     stmt_cache_data: Some(stmt_cache_data),
                     tr: self,
@@ -176,6 +183,20 @@ impl<'c, C: FirebirdClient> Queryable for Transaction<'c, C> {
                 Err(e)
             }
         }
+    }
+}
+
+impl<C: FirebirdClient> Queryable for Transaction<'_, C> {
+    fn query_iter<'a, P, R>(
+        &'a mut self,
+        sql: &str,
+        params: P,
+    ) -> Result<Box<dyn Iterator<Item = Result<R, FbError>> + 'a>, FbError>
+    where
+        P: IntoParams,
+        R: FromRow + 'static,
+    {
+        self.query_iter_with_columns(sql, params, None)
     }
 }
 
