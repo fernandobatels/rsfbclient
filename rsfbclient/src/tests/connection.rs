@@ -10,6 +10,26 @@ mk_tests_default! {
     use std::time::SystemTime;
 
     #[test]
+    fn attachment_info_preserves_the_active_transaction() -> Result<(), FbError> {
+        let mut conn: crate::SimpleConnection = cbuilder().connect()?.into();
+        let version = conn.server_engine()?;
+        conn.begin_transaction()?;
+        let sql = "SELECT CURRENT_TRANSACTION FROM RDB$DATABASE";
+        let transaction: Option<(i64,)> = conn.query_first(sql, ())?;
+        assert!(transaction.is_some());
+
+        conn.probe_attachment()?;
+        assert!(conn.limbo_ids()?.is_empty());
+        if version >= EngineVersion::V5 {
+            let before = conn.database_identity()?;
+            let mut other: crate::SimpleConnection = cbuilder().connect()?.into();
+            assert_eq!(other.database_identity()?, before);
+        }
+        assert_eq!(conn.query_first(sql, ())?, transaction);
+        conn.rollback()
+    }
+
+    #[test]
     fn borrowed_simple_connection_preserves_attachment_and_transaction() -> Result<(), FbError> {
         let mut conn: crate::SimpleConnection = cbuilder().connect()?.into();
         conn.begin_transaction()?;

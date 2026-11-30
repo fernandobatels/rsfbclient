@@ -101,22 +101,11 @@ pub struct NativeFbClient<T: LinkageMarker> {
 impl<T: LinkageMarker> NativeFbClient<T> {
     /// Request a server-side counter without starting or touching a transaction.
     pub fn probe_attachment(&mut self, handle: &mut NativeDbHandle) -> Result<(), FbError> {
-        let items = [ibase::db_info_types_isc_info_reads as u8];
-        let mut buffer = [0_u8; 32];
-        let result = unsafe {
-            self.ibase.isc_database_info()(
-                self.status.as_mut_ptr(),
-                handle,
-                1,
-                items.as_ptr().cast(),
-                32,
-                buffer.as_mut_ptr().cast(),
-            )
-        };
-        if result != 0 {
-            return Err(self.status.as_error(&self.ibase));
-        }
-        Ok(())
+        self.database_info(
+            handle,
+            &[ibase::db_info_types_isc_info_reads as u8],
+            &mut [0; 32],
+        )
     }
 }
 
@@ -376,6 +365,31 @@ impl<T: LinkageMarker> FirebirdClientDbOps for NativeFbClient<T> {
             {
                 return Err(self.status.as_error(&self.ibase));
             }
+        }
+        Ok(())
+    }
+
+    fn database_info(
+        &mut self,
+        handle: &mut NativeDbHandle,
+        items: &[u8],
+        buffer: &mut [u8],
+    ) -> Result<(), FbError> {
+        let items_len = i16::try_from(items.len()).map_err(|_| "Too many database info items")?;
+        let buffer_len =
+            i16::try_from(buffer.len()).map_err(|_| "Database info buffer is too large")?;
+        let result = unsafe {
+            self.ibase.isc_database_info()(
+                self.status.as_mut_ptr(),
+                handle,
+                items_len,
+                items.as_ptr().cast(),
+                buffer_len,
+                buffer.as_mut_ptr().cast(),
+            )
+        };
+        if result != 0 {
+            return Err(self.status.as_error(&self.ibase));
         }
         Ok(())
     }

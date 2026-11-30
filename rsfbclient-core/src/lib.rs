@@ -4,6 +4,7 @@
 mod array;
 pub mod charset;
 mod connection;
+mod database_info;
 pub mod date_time;
 mod decimal;
 pub(crate) mod error;
@@ -17,6 +18,7 @@ mod transaction;
 pub use array::*;
 pub use charset::Charset;
 pub use connection::*;
+pub use database_info::*;
 pub use error::{ExternalPsqlContext, FbError, SqlDiagnostics};
 pub use params::*;
 pub use row::*;

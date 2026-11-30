@@ -218,16 +218,11 @@ impl RustFbClient {
     }
 
     pub fn probe_attachment(&mut self, handle: &mut RustDbHandle) -> Result<(), FbError> {
-        let connection = self.conn.as_mut().ok_or("Firebird is not attached")?;
-        let request = info_request(
-            WireOp::InfoDatabase,
-            handle.0,
+        self.database_info(
+            handle,
             &[ibase::db_info_types_isc_info_reads as u8],
-        );
-        connection.socket.write_all(&request)?;
-        connection.socket.flush()?;
-        connection.read_response()?;
-        Ok(())
+            &mut [0; 32],
+        )
     }
 
     /// Send Firebird's asynchronous cancellation packet without closing the attachment.
@@ -311,6 +306,28 @@ impl FirebirdClientDbOps for RustFbClient {
             .as_mut()
             .map(|conn| conn.detach_database(db_handle))
             .unwrap_or_else(err_client_not_connected)
+    }
+
+    fn database_info(
+        &mut self,
+        handle: &mut RustDbHandle,
+        items: &[u8],
+        buffer: &mut [u8],
+    ) -> Result<(), FbError> {
+        let connection = self.conn.as_mut().ok_or("Firebird is not attached")?;
+        let buffer_len = u32::from(
+            u16::try_from(buffer.len()).map_err(|_| "Database info buffer is too large")?,
+        );
+        let request = info_request(WireOp::InfoDatabase, handle.0, items, buffer_len);
+        connection.socket.write_all(&request)?;
+        connection.socket.flush()?;
+        let data = connection.read_response()?.data;
+        let destination = buffer
+            .get_mut(..data.len())
+            .ok_or("Firebird returned too much database information")?;
+        destination.copy_from_slice(&data);
+        buffer[data.len()..].fill(0);
+        Ok(())
     }
 
     fn drop_database(&mut self, db_handle: &mut RustDbHandle) -> Result<(), FbError> {
