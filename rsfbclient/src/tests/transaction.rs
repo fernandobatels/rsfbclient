@@ -37,6 +37,30 @@ mk_tests_default! {
     }
 
     #[test]
+    fn protected_table_reservation_blocks_a_conflicting_writer_until_rollback() -> Result<(), FbError> {
+        use crate::{Execute, SimpleConnection};
+        let mut connection = cbuilder().connect()?;
+        setup(&mut connection, "RSFB_RESERVED_TABLE")?;
+        let mut owner: SimpleConnection = connection.into();
+        let config = TransactionConfiguration {
+            lock_resolution: TrLockResolution::NoWait,
+            ..TransactionConfiguration::default()
+        };
+        let mut competitor = cbuilder().transaction(config).connect()?;
+        let insert = "INSERT INTO RSFB_RESERVED_TABLE (ID) VALUES (1)";
+
+        owner.begin_transaction_reserving(config, "RSFB_RESERVED_TABLE")?;
+        assert!(owner.begin_transaction_reserving(config, "RSFB_RESERVED_TABLE").is_err());
+        assert!(matches!(competitor.execute(insert, ()), Err(FbError::Sql { .. })));
+        owner.rollback()?;
+        assert_eq!(competitor.execute(insert, ())?, 1);
+
+        owner.close()?;
+        competitor.close()?;
+        teardown(cbuilder().connect()?, "RSFB_RESERVED_TABLE")
+    }
+
+    #[test]
     fn automatic_queries_release_their_transactions() -> Result<(), FbError> {
         let mut conn = cbuilder().connect()?;
 

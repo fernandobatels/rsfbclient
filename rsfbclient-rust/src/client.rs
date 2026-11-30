@@ -467,6 +467,17 @@ impl FirebirdClientSqlOps for RustFbClient {
             .unwrap_or_else(err_client_not_connected)
     }
 
+    fn begin_transaction_reserving(
+        &mut self,
+        db_handle: &mut Self::DbHandle,
+        confs: TransactionConfiguration,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
+        let conn = self.conn.as_mut().ok_or("Firebird is not attached")?;
+        let table = conn.charset.encode(table)?;
+        conn.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
+    }
+
     fn transaction_operation(
         &mut self,
         tr_handle: &mut Self::TrHandle,
@@ -1041,23 +1052,15 @@ impl FirebirdWireConnection {
         db_handle: &mut DbHandle,
         confs: TransactionConfiguration,
     ) -> Result<TrHandle, FbError> {
-        let mut tpb = vec![
-            ibase::isc_tpb_version3 as u8,
-            confs.isolation.into(),
-            confs.data_access as u8,
-            confs.lock_resolution.into(),
-        ];
-        if let TrLockResolution::Wait(Some(time)) = confs.lock_resolution {
-            tpb.push(ibase::isc_tpb_lock_timeout as u8);
-            tpb.push(4 as u8);
-            tpb.extend_from_slice(&time.to_le_bytes());
-        }
+        self.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer())
+    }
 
-        if let TrIsolationLevel::ReadCommited(rec) = confs.isolation {
-            tpb.push(rec as u8);
-        }
-
-        self.socket.write_all(&transaction(db_handle.0, &tpb))?;
+    fn begin_transaction_with_buffer(
+        &mut self,
+        db_handle: &mut DbHandle,
+        tpb: &[u8],
+    ) -> Result<TrHandle, FbError> {
+        self.socket.write_all(&transaction(db_handle.0, tpb))?;
         self.socket.flush()?;
 
         let resp = self.read_response()?;

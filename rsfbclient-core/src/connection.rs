@@ -72,6 +72,16 @@ pub trait FirebirdClientSqlOps {
         confs: TransactionConfiguration,
     ) -> Result<Self::TrHandle, FbError>;
 
+    /// Start a transaction reserving a table for protected write.
+    fn begin_transaction_reserving(
+        &mut self,
+        _database: &mut Self::DbHandle,
+        _configuration: TransactionConfiguration,
+        _table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
+        Err("This client does not support table reservation".into())
+    }
+
     /// Commit / Rollback a transaction
     fn transaction_operation(
         &mut self,

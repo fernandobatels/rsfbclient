@@ -357,6 +357,25 @@ impl<C: FirebirdClient> Connection<C> {
         Ok(())
     }
 
+    /// Start an explicit transaction that reserves the named table for protected
+    /// write. Supply the catalog name, preserving its case and omitting SQL quotes.
+    /// Commit or roll back any active explicit transaction before calling this.
+    pub fn begin_transaction_reserving(
+        &mut self,
+        configuration: TransactionConfiguration,
+        table: &str,
+    ) -> Result<(), FbError> {
+        if self.in_transaction {
+            return Err(
+                "Commit or roll back the active transaction before reserving a table".into(),
+            );
+        }
+        self.rollback()?;
+        self.def_tr = Some(TransactionData::new(self, configuration, Some(table))?);
+        self.in_transaction = true;
+        Ok(())
+    }
+
     fn check_transaction_configuration(
         &mut self,
         requested: TransactionConfiguration,
