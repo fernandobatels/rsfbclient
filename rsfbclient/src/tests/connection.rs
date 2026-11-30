@@ -9,6 +9,21 @@ mk_tests_default! {
     use crate::*;
     use std::time::SystemTime;
 
+    #[cfg(all(feature = "embedded_tests", not(feature = "pure_rust")))]
+    #[test]
+    fn local_engine_only_opens_the_database_without_a_network_provider() -> Result<(), FbError> {
+        let mut builder = cbuilder();
+        if let Ok(path) = std::env::var("RSFBCLIENT_EMBEDDED_TEST_DB") {
+            builder.db_name(path);
+        }
+        let mut conn = builder.local_engine_only().connect()?;
+        let (protocol,): (Option<String>,) = conn.query_first(
+            "SELECT RDB$GET_CONTEXT('SYSTEM', 'NETWORK_PROTOCOL') FROM RDB$DATABASE", (),
+        )?.unwrap();
+        assert!(protocol.is_none());
+        conn.close()
+    }
+
     #[test]
     fn borrowed_simple_connection_preserves_attachment_and_transaction() -> Result<(), FbError> {
         let mut conn: crate::SimpleConnection = cbuilder().connect()?.into();
