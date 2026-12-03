@@ -64,14 +64,14 @@ jobs:
         uses: actions-rs/cargo@v1
         with:
           command: check
-          args: --verbose
+          args: --verbose -p rsfbclient
 
       - name: Run cargo clippy
         uses: actions-rs/clippy-check@v1
         continue-on-error: true # show all errors
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          args: --all-features
+          args: -p rsfbclient --all-features
 
       - name: Run cargo fmt
         uses: actions-rs/cargo@v1
@@ -278,7 +278,7 @@ jobs:
         uses: actions-rs/cargo@v1
         with:
           command: build
-          args: -v --no-default-features --features '${{ matrix.features }}'
+          args: -v -p rsfbclient --no-default-features --features '${{ matrix.features }}'
           # Searching for fbclient.lib in rsfbclient-native/build.rs
 
       - name: Run cargo test on rsfbclient
@@ -286,7 +286,7 @@ jobs:
         if: matrix.plataform != 'macos' || matrix.build != 'linking'
         with:
           command: test
-          args: --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+          args: -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
 
       - name: Run cargo test on rsfbclient-rust
         uses: actions-rs/cargo@v1
@@ -306,7 +306,7 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Generate Code Coverage
-        run: cargo llvm-cov --lcov --output-path lcov.info --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+        run: cargo llvm-cov --lcov --output-path lcov.info -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
 
       - name: Coveralls Parallel on rsfbclient
         uses: coverallsapp/github-action@master
@@ -407,7 +407,7 @@ jobs:
         uses: actions-rs/cargo@v1
         with:
           command: test
-          args: --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+          args: -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
 
   security:
     name: security
