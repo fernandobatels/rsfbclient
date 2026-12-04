@@ -3,11 +3,11 @@
 pub(crate) mod column;
 mod connection;
 pub(crate) mod ibase;
-#[cfg(all(target_os = "macos", feature = "dynamic_loading"))]
-mod macos_transport;
 pub(crate) mod params;
 pub mod services;
 pub(crate) mod status;
+#[cfg(feature = "dynamic_loading")]
+mod tcp_transport;
 pub(crate) mod varchar;
 pub(crate) mod xsqlda;
 

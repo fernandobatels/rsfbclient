@@ -174,3 +174,207 @@ impl SimpleConnection {
         }
     }
 }
+
+impl SimpleConnection {
+    /// Close the connection, interrupting a supported remote transport if it
+    /// exceeds the deadline. Embedded attachments and native connections without
+    /// a private TCP relay close normally.
+    pub fn close_with_timeout(self, timeout: std::time::Duration) -> Result<(), FbError> {
+        let (result, deadline) = watch_transport(
+            self.transport_shutdown(),
+            timeout,
+            "Firebird attachment close timed out",
+            || self.close(),
+        );
+        deadline.map_or(result, Err)
+    }
+
+    /// Run work with a connection deadline. When it expires, the transport is
+    /// disconnected and the caller must discard this connection.
+    ///
+    /// The operation result and deadline diagnostic are returned separately:
+    /// a successful response can race the deadline. The remote outcome of a
+    /// write whose response was lost cannot be inferred from an I/O error.
+    /// Embedded and native attachments without a private TCP relay run normally.
+    pub fn with_transport_timeout<T>(
+        &mut self,
+        timeout: std::time::Duration,
+        operation: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Option<FbError>) {
+        watch_transport(
+            self.transport_shutdown(),
+            timeout,
+            "Firebird transport timed out",
+            || operation(self),
+        )
+    }
+
+    fn transport_shutdown(&self) -> Option<AttachmentInterrupt> {
+        match &self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(_) => None,
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(connection) => connection.cli.relay_shutdown(),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(connection) => {
+                let socket = connection.cli.clone_socket().ok()?;
+                Some(Box::new(move || {
+                    socket.shutdown(std::net::Shutdown::Both)?;
+                    Ok(())
+                }))
+            }
+        }
+    }
+}
+
+fn watch_transport<T>(
+    shutdown: Option<AttachmentInterrupt>,
+    timeout: std::time::Duration,
+    diagnostic: &str,
+    operation: impl FnOnce() -> T,
+) -> (T, Option<FbError>) {
+    use std::{io, sync::mpsc, thread};
+
+    let Some(shutdown) = shutdown else {
+        return (operation(), None);
+    };
+
+    thread::scope(|scope| {
+        let (done, pending) = mpsc::channel::<()>();
+        let watchdog = thread::Builder::new().spawn_scoped(scope, move || {
+            matches!(
+                pending.recv_timeout(timeout),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            )
+            .then(shutdown)
+        });
+        let watchdog = match watchdog {
+            Ok(watchdog) => watchdog,
+            Err(error) => return (operation(), Some(error.into())),
+        };
+        let result = operation();
+        drop(done);
+        let deadline = match watchdog.join() {
+            Ok(None) => None,
+            Ok(Some(shutdown)) => {
+                let message = match shutdown {
+                    Ok(()) => diagnostic.to_owned(),
+                    Err(error) => format!("{diagnostic}; transport shutdown failed: {error}"),
+                };
+                Some(io::Error::new(io::ErrorKind::TimedOut, message).into())
+            }
+            Err(_) => Some("Firebird transport watchdog failed".into()),
+        };
+        (result, deadline)
+    })
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::{io, sync::mpsc, time::Duration};
+
+    #[test]
+    fn deadline_invokes_shutdown_only_for_pending_work() {
+        let (interrupt, blocked) = mpsc::channel();
+        let (result, diagnostic) = watch_transport(
+            Some(Box::new(move || {
+                interrupt.send(()).map_err(|error| error.to_string().into())
+            })),
+            Duration::from_millis(50),
+            "test deadline",
+            || blocked.recv_timeout(Duration::from_secs(5)),
+        );
+        assert_eq!(result, Ok(()));
+        assert!(matches!(
+            diagnostic,
+            Some(FbError::Io(error))
+                if error.kind() == io::ErrorKind::TimedOut && error.to_string() == "test deadline"
+        ));
+
+        let (value, diagnostic) = watch_transport(
+            Some(Box::new(|| {
+                Err("completed operations must not shut down the socket".into())
+            })),
+            Duration::from_secs(5),
+            "test deadline",
+            || 42,
+        );
+        assert_eq!(value, 42);
+        assert!(diagnostic.is_none());
+    }
+
+    #[cfg(feature = "pure_rust")]
+    #[test]
+    fn remote_query_and_detach_stop_when_firebird_stops_replying() -> Result<(), FbError> {
+        use crate::Queryable;
+        use std::{
+            io::Read,
+            net::{Shutdown, TcpListener, TcpStream},
+            time::Instant,
+        };
+
+        for detach in [false, true] {
+            let proxy = TcpListener::bind(("127.0.0.1", 0))?;
+            let port = proxy.local_addr()?.port();
+            let server = TcpStream::connect(("127.0.0.1", 3050))?;
+            let ignore_replies = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| -> Result<(), FbError> {
+                let ignore_replies = &ignore_replies;
+                let relay = scope.spawn(move || -> io::Result<()> {
+                    use std::io::Write;
+                    let (mut client, _) = proxy.accept()?;
+                    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    let mut replies = server.try_clone()?;
+                    let mut downstream = client.try_clone()?;
+                    let writer = scope.spawn(move || -> io::Result<()> {
+                        let mut buffer = [0u8; 4096];
+                        loop {
+                            let size = replies.read(&mut buffer)?;
+                            if size == 0 {
+                                return Ok(());
+                            }
+                            if !ignore_replies.load(std::sync::atomic::Ordering::Acquire) {
+                                downstream.write_all(&buffer[..size])?;
+                            }
+                        }
+                    });
+                    let result = io::copy(&mut client, &mut &server);
+                    let _ = server.shutdown(Shutdown::Both);
+                    let _ = client.shutdown(Shutdown::Both);
+                    let _ = writer.join().unwrap();
+                    result.map(|_| ())
+                });
+
+                let mut conn: SimpleConnection = crate::builder_pure_rust()
+                    .host("127.0.0.1")
+                    .port(port)
+                    .connect()?
+                    .into();
+                ignore_replies.store(true, std::sync::atomic::Ordering::Release);
+                let deadline = Duration::from_millis(100);
+                let started = Instant::now();
+                let diagnostic = if detach {
+                    conn.close_with_timeout(deadline).err()
+                } else {
+                    let (result, diagnostic) = conn.with_transport_timeout(deadline, |conn| {
+                        conn.query_first::<_, (i32,)>("SELECT 1 FROM RDB$DATABASE", ())
+                    });
+                    assert!(result.is_err());
+                    drop(conn);
+                    diagnostic
+                };
+                assert!(
+                    matches!(diagnostic, Some(FbError::Io(error)) if error.kind() == io::ErrorKind::TimedOut)
+                );
+                assert!(
+                    started.elapsed() < Duration::from_secs(4),
+                    "the operation outlasted its transport deadline"
+                );
+                relay.join().unwrap()?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
