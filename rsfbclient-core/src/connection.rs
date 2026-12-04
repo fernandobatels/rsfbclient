@@ -43,6 +43,17 @@ pub trait FirebirdClientDbOps: Send {
     /// Disconnect from the database
     fn detach_database(&mut self, db_handle: &mut Self::DbHandle) -> Result<(), FbError>;
 
+    /// Read attachment information into a caller-provided Firebird info buffer.
+    /// This request does not start a SQL transaction.
+    fn database_info(
+        &mut self,
+        _handle: &mut Self::DbHandle,
+        _items: &[u8],
+        _buffer: &mut [u8],
+    ) -> Result<(), FbError> {
+        Err("This client does not expose attachment information".into())
+    }
+
     /// Drop the database
     fn drop_database(&mut self, db_handle: &mut Self::DbHandle) -> Result<(), FbError>;
 

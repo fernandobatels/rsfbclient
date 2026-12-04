@@ -308,6 +308,42 @@ impl SimpleConnection {
         }
     }
 
+    /// Request an attachment counter without starting or changing a transaction.
+    pub fn probe_attachment(&mut self) -> Result<(), FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(connection) => connection.probe_attachment(),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(connection) => connection.probe_attachment(),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(connection) => connection.probe_attachment(),
+        }
+    }
+
+    /// Read the engine's database GUID and file ID without querying SQL tables.
+    pub fn database_identity(&mut self) -> Result<rsfbclient_core::DatabaseIdentity, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(connection) => connection.database_identity(),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(connection) => connection.database_identity(),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(connection) => connection.database_identity(),
+        }
+    }
+
+    /// List limbo transaction IDs that are visible to this attachment.
+    pub fn limbo_ids(&mut self) -> Result<Vec<u64>, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(connection) => connection.limbo_ids(),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(connection) => connection.limbo_ids(),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(connection) => connection.limbo_ids(),
+        }
+    }
+
     /// Enable or disable measurement of statement preparation.
     pub fn set_prepare_timing_enabled(&mut self, enabled: bool) {
         match &mut self.inner {
