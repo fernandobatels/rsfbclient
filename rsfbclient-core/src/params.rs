@@ -33,6 +33,7 @@ impl SqlType {
                 (kind + 1, 0)
             }
             Timestamp(_) => (ibase::SQL_TIMESTAMP + 1, 0),
+            ZonedTimestamp(_) => (ibase::SQL_TIMESTAMP_TZ + 1, 0),
             Null => (ibase::SQL_TEXT + 1, 0),
             Binary(_) => (ibase::SQL_BLOB + 1, 0),
             Octets(_) => (
@@ -323,5 +324,11 @@ impl NamedParams {
             }
             ParamsType::Positional(p) => Ok(p),
         }
+    }
+}
+
+impl IntoParam for crate::ZonedTimestamp {
+    fn into_param(self) -> SqlType {
+        SqlType::ZonedTimestamp(self)
     }
 }

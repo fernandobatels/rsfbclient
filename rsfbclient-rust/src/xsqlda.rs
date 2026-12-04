@@ -65,7 +65,7 @@ pub struct XSqlVar {
 
 impl XSqlVar {
     /// Coerces the data types of this XSqlVar as necessary
-    pub fn coerce(&mut self) -> Result<(), FbError> {
+    pub fn coerce(&mut self, exact_zoned_timestamps: bool) -> Result<(), FbError> {
         // Remove nullable type indicator
         let sqltype = self.sqltype & (!1);
         self.source_sqltype = Some(sqltype as u32);
@@ -91,6 +91,12 @@ impl XSqlVar {
             }
             ibase::SQL_TEXT | ibase::SQL_VARYING => {
                 self.sqltype = ibase::SQL_VARYING as i16 + 1;
+            }
+
+            ibase::SQL_TIMESTAMP_TZ if exact_zoned_timestamps => {
+                self.sqltype = ibase::SQL_TIMESTAMP_TZ_EX as i16 + 1;
+                self.scale = 0;
+                self.data_length = 12;
             }
 
             ibase::SQL_TIMESTAMP_TZ | ibase::SQL_TIME_TZ | ibase::SQL_DEC16 | ibase::SQL_DEC34 => {
@@ -174,6 +180,7 @@ pub fn xsqlda_to_blr(xsqlda: &[XSqlVar]) -> Result<Bytes, FbError> {
             ibase::SQL_DOUBLE => blr.put_u8(consts::blr::DOUBLE),
 
             ibase::SQL_TIMESTAMP => blr.put_u8(consts::blr::TIMESTAMP),
+            ibase::SQL_TIMESTAMP_TZ_EX => blr.put_u8(consts::blr::TIMESTAMP_TZ_EX),
 
             ibase::SQL_ARRAY => blr.put_slice(&[consts::blr::QUAD, 0]),
             ibase::SQL_BLOB => blr.put_slice(&[consts::blr::QUAD, var.sqlsubtype as u8]),
@@ -466,7 +473,7 @@ mod tests {
             ..Default::default()
         };
 
-        var.coerce().unwrap();
+        var.coerce(false).unwrap();
 
         assert_eq!(var.sqltype, ibase::SQL_INT128 as i16 + 1);
         assert_eq!(var.scale, -4);
@@ -486,7 +493,7 @@ mod tests {
             ..Default::default()
         };
 
-        var.coerce().unwrap();
+        var.coerce(false).unwrap();
 
         assert_eq!(var.sqltype, ibase::SQL_INT128 as i16 + 1);
         assert_eq!(var.scale, 0);

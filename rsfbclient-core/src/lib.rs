@@ -23,6 +23,7 @@ pub use row::*;
 pub use statement_info::*;
 pub use transaction::*;
 
+pub use date_time::ZonedTimestamp;
 pub use decimal::FixedDecimal;
 
 #[derive(Debug, Clone)]
@@ -47,6 +48,9 @@ pub enum SqlType {
     Decimal(FixedDecimal),
 
     Timestamp(chrono::NaiveDateTime),
+
+    /// A lossless result for an opt-in zoned timestamp or a zoned bind parameter.
+    ZonedTimestamp(ZonedTimestamp),
 
     Binary(Vec<u8>),
 

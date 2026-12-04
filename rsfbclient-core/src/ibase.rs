@@ -305,6 +305,7 @@ pub const SQL_TYPE_TIME: u32 = 560;
 pub const SQL_TYPE_DATE: u32 = 570;
 pub const SQL_INT64: u32 = 580;
 pub const SQL_TIMESTAMP_TZ: u32 = 32754;
+pub const SQL_TIMESTAMP_TZ_EX: u32 = 32748;
 pub const SQL_TIME_TZ: u32 = 32756;
 pub const SQL_DEC16: u32 = 32760;
 pub const SQL_DEC34: u32 = 32762;

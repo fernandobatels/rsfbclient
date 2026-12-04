@@ -5,6 +5,36 @@ use crate::{
     ibase, Column, ColumnToVal, FbError, IntoParam, SqlType,
 };
 
+/// Firebird's extended zoned timestamp. Its fields preserve both the instant
+/// and the server's zone identifier, including the offset during a DST fold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct ZonedTimestamp {
+    pub utc_date: i32,
+    pub utc_time: u32,
+    pub zone_id: u16,
+    pub offset_minutes: i16,
+}
+
+impl ZonedTimestamp {
+    /// Convert the Firebird UTC day and ticks to a UTC date and time.
+    pub fn utc(self) -> Result<NaiveDateTime, FbError> {
+        const EPOCH_CE: i32 = 678_576; // 1858-11-17
+        let date = self
+            .utc_date
+            .checked_add(EPOCH_CE)
+            .and_then(NaiveDate::from_num_days_from_ce_opt)
+            .ok_or("Invalid Firebird zoned timestamp date")?;
+        let precision = ibase::ISC_TIME_SECONDS_PRECISION;
+        let time = NaiveTime::from_num_seconds_from_midnight_opt(
+            self.utc_time / precision,
+            (self.utc_time % precision) * FRACTION_TO_NANOS,
+        )
+        .ok_or("Invalid Firebird zoned timestamp time")?;
+        Ok(date.and_time(time))
+    }
+}
+
 const FRACTION_TO_NANOS: u32 = 1e9 as u32 / ibase::ISC_TIME_SECONDS_PRECISION;
 
 /// Convert a numeric day to [day, month, year]. (Ported from the firebird source)

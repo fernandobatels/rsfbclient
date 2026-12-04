@@ -148,6 +148,12 @@ pub fn params_to_blr(
                 values.put_u32(ts.timestamp_time);
             }
 
+            SqlType::ZonedTimestamp(ts) => {
+                blr.put_u8(consts::blr::TIMESTAMP_TZ);
+                values.put_i32(ts.utc_date);
+                values.put_u32(ts.utc_time);
+                values.put_i32(i32::from(ts.zone_id as i16));
+            }
             SqlType::Boolean(b) => {
                 blr.put_u8(consts::blr::BOOL);
 

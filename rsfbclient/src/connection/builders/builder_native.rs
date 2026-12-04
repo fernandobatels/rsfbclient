@@ -194,6 +194,13 @@ where
         self
     }
 
+    /// Return Firebird 4+ TIMESTAMP WITH TIME ZONE as an exact UTC instant and zone.
+    /// By default the server renders these results as text.
+    pub fn exact_zoned_timestamps(&mut self, enabled: bool) -> &mut Self {
+        self.conn_conf.exact_zoned_timestamps = enabled;
+        self
+    }
+
     /// Connection charset. Default: UTF-8
     pub fn charset(&mut self, charset: Charset) -> &mut Self {
         self.charset = charset;
