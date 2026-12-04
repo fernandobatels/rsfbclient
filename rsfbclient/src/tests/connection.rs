@@ -384,3 +384,40 @@ mk_tests_default! {
         Ok(())
     }
 }
+
+#[cfg(feature = "pure_rust")]
+#[test]
+fn explicit_close_releases_the_wire_socket() -> Result<(), crate::FbError> {
+    use std::io;
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::time::Duration;
+
+    // The forwarding socket stays open after the server detaches. Only the
+    // driver's drop can produce EOF on the client-to-server stream.
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    let upstream = TcpStream::connect(("127.0.0.1", 3050))?;
+
+    std::thread::scope(|scope| {
+        let proxy = scope.spawn(move || -> io::Result<()> {
+            let (mut client, _) = listener.accept()?;
+            client.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut replies = upstream.try_clone()?;
+            let mut downstream = client.try_clone()?;
+            let reply_task = scope.spawn(move || io::copy(&mut replies, &mut downstream));
+            let result = io::copy(&mut client, &mut &upstream);
+            upstream.shutdown(Shutdown::Both)?;
+            // A server may tear down its transport already after detach.
+            let _ = reply_task.join().unwrap();
+            result.map(|_| ())
+        });
+
+        crate::builder_pure_rust()
+            .host("127.0.0.1")
+            .port(port)
+            .connect()?
+            .close()?;
+        proxy.join().unwrap()?;
+        Ok(())
+    })
+}
