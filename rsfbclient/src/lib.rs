@@ -210,6 +210,7 @@ pub use rsfbclient_rust::{RawValue, RustFbClient};
 pub use crate::connection::builders;
 pub use crate::connection::{Array, ArrayReadContext, QueryCursor};
 pub use builders::*;
+pub use rsfbclient_core::{BlobFetchMode, BlobReadOptions, BlobReadSummary, BlobReference};
 
 /// Owned native transactions and cancellable events, including multi-database recovery.
 #[cfg(any(feature = "linking", feature = "dynamic_loading"))]

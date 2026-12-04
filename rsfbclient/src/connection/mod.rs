@@ -115,6 +115,7 @@ pub struct Connection<C: FirebirdClient> {
     /// Default configuration for new transactions
     pub(crate) def_confs_tr: TransactionConfiguration,
     statement_cancel: Option<StatementCancelHandle>,
+    blob_fetch: rsfbclient_core::BlobFetchMode,
 }
 
 impl<C: FirebirdClient> Connection<C> {
@@ -138,6 +139,7 @@ impl<C: FirebirdClient> Connection<C> {
             cli,
             def_confs_tr: conf.transaction_conf,
             statement_cancel: None,
+            blob_fetch: rsfbclient_core::BlobFetchMode::Eager,
         })
     }
 
@@ -161,6 +163,7 @@ impl<C: FirebirdClient> Connection<C> {
             cli,
             def_confs_tr: conf.transaction_conf,
             statement_cancel: None,
+            blob_fetch: rsfbclient_core::BlobFetchMode::Eager,
         })
     }
 
@@ -295,6 +298,41 @@ impl<C: FirebirdClient> Connection<C> {
         res
     }
 
+    /// Choose how newly executed statements read BLOB values. Deferred mode
+    /// requires an explicit transaction and ends on non-retaining commit or rollback.
+    /// Returns the previous mode.
+    pub fn set_blob_fetch_mode(
+        &mut self,
+        mode: rsfbclient_core::BlobFetchMode,
+    ) -> Result<rsfbclient_core::BlobFetchMode, FbError> {
+        if mode == rsfbclient_core::BlobFetchMode::Deferred {
+            let transaction = self
+                .def_tr
+                .as_mut()
+                .filter(|_| self.in_transaction)
+                .ok_or("Deferred BLOB values require an explicit transaction")?;
+            transaction.has_deferred_blobs = true;
+        }
+        self.cli.set_blob_fetch_mode(mode)?;
+        Ok(mem::replace(&mut self.blob_fetch, mode))
+    }
+
+    /// Stream a locator using the explicit transaction that fetched it.
+    pub fn stream_blob(
+        &mut self,
+        blob: rsfbclient_core::BlobReference,
+        options: rsfbclient_core::BlobReadOptions,
+        writer: &mut dyn std::io::Write,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<rsfbclient_core::BlobReadSummary, FbError> {
+        if !self.in_transaction {
+            return Err("Reading a deferred BLOB requires its active transaction".into());
+        }
+        self.use_transaction(self.def_confs_tr, |transaction| {
+            transaction.stream_blob(blob, options, writer, cancelled)
+        })
+    }
+
     /// Prepare a statement without executing it and return its server classification.
     pub fn prepare_statement_type(
         &mut self,
@@ -376,6 +414,9 @@ impl<C: FirebirdClient> Connection<C> {
 
     /// Commit and release the default transaction.
     pub fn commit(&mut self) -> Result<(), FbError> {
+        if self.blob_fetch != rsfbclient_core::BlobFetchMode::Eager {
+            self.set_blob_fetch_mode(rsfbclient_core::BlobFetchMode::Eager)?;
+        }
         let in_transaction = self.in_transaction;
         self.in_transaction = false;
         self.close_paged_statements();
@@ -393,6 +434,9 @@ impl<C: FirebirdClient> Connection<C> {
 
     /// Roll back and release the default transaction.
     pub fn rollback(&mut self) -> Result<(), FbError> {
+        if self.blob_fetch != rsfbclient_core::BlobFetchMode::Eager {
+            self.set_blob_fetch_mode(rsfbclient_core::BlobFetchMode::Eager)?;
+        }
         let in_transaction = self.in_transaction;
         self.in_transaction = false;
         self.close_paged_statements();
@@ -448,6 +492,13 @@ impl<C: FirebirdClient> Connection<C> {
         operation: impl FnOnce(&mut TransactionData<C>, &mut Self) -> Result<(), FbError>,
     ) -> Result<(), FbError> {
         if let Some(mut transaction) = self.def_tr.take() {
+            // A paused cursor can contain locators prefetched before retaining
+            // the transaction. Retire it before the locator scope changes.
+            if transaction.has_deferred_blobs {
+                self.close_paged_statements();
+                transaction.has_deferred_blobs =
+                    self.blob_fetch == rsfbclient_core::BlobFetchMode::Deferred;
+            }
             let result = operation(&mut transaction, self);
             self.def_tr = Some(transaction);
             result
