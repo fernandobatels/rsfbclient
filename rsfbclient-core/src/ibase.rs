@@ -2692,3 +2692,18 @@ pub const info_db_provider_isc_info_db_code_interbase: info_db_provider = 3;
 pub const info_db_provider_isc_info_db_code_firebird: info_db_provider = 4;
 pub const info_db_provider_isc_info_db_code_last_value: info_db_provider = 5;
 pub type info_db_provider = u32;
+
+// Services API items missing from the generated bindings (4.0+ / 5.0).
+pub const isc_action_svc_nfix: u32 = 31;
+pub const isc_spb_nbk_guid: u32 = 8;
+pub const isc_spb_nbk_clean_history: u32 = 9;
+pub const isc_spb_nbk_keep_days: u32 = 10;
+pub const isc_spb_nbk_keep_rows: u32 = 11;
+pub const isc_spb_nbk_inplace: u32 = 0x02;
+pub const isc_spb_nbk_sequence: u32 = 0x04;
+pub const isc_spb_prp_replica_mode: u32 = 46;
+pub const isc_spb_prp_rm_none: u32 = 0;
+pub const isc_spb_prp_rm_readonly: u32 = 1;
+pub const isc_spb_prp_rm_readwrite: u32 = 2;
+pub const isc_spb_rpr_par_workers: u32 = 52;
+pub const isc_spb_rpr_upgrade_db: u32 = 0x1000;
