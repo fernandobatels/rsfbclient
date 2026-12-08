@@ -446,6 +446,69 @@ impl SimpleConnection {
         }
     }
 
+    /// Like [`Queryable::query_iter`](crate::Queryable::query_iter), and also
+    /// return the access plan of the statement that runs, read just before its
+    /// cursor opens. A failure to read the plan does not fail the query.
+    pub fn query_iter_with_plan<'a, P, R>(
+        &'a mut self,
+        sql: &str,
+        params: P,
+    ) -> Result<crate::query::RowsWithPlan<'a, R>, FbError>
+    where
+        P: IntoParams,
+        R: FromRow + 'static,
+    {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.query_iter_with_plan(sql, params),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.query_iter_with_plan(sql, params),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.query_iter_with_plan(sql, params),
+        }
+    }
+
+    /// Like [`Queryable::query`](crate::Queryable::query), and also return the
+    /// access plan of the statement that ran.
+    pub fn query_with_plan<P, R>(
+        &mut self,
+        sql: &str,
+        params: P,
+    ) -> Result<(Vec<R>, crate::PlanRead), FbError>
+    where
+        P: IntoParams,
+        R: FromRow + 'static,
+    {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.query_with_plan(sql, params),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.query_with_plan(sql, params),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.query_with_plan(sql, params),
+        }
+    }
+
+    /// Like [`Execute::execute`](crate::Execute::execute), and also return the
+    /// access plan of the statement that ran, read just before it executed.
+    pub fn execute_with_plan<P>(
+        &mut self,
+        sql: &str,
+        params: P,
+    ) -> Result<(usize, crate::PlanRead), FbError>
+    where
+        P: IntoParams,
+    {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.execute_with_plan(sql, params),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.execute_with_plan(sql, params),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.execute_with_plan(sql, params),
+        }
+    }
+
     /// Begins a new transaction with a custom transaction configuration, and instructs
     /// all the `query` and `execute` methods performed in the [`SimpleConnection`] type
     /// to not automatically commit and rollback until [`commit`][`SimpleConnection::commit`]

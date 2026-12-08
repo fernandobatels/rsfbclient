@@ -264,6 +264,11 @@ where
         conn.cli.free_statement(&mut self.handle, FreeStmtOp::Close)
     }
 
+    /// The access plan the server chose for this statement.
+    pub fn plan(&mut self, conn: &mut Connection<C>) -> crate::PlanRead {
+        conn.cli.statement_plan(&mut self.handle)
+    }
+
     /// Closes the statement
     pub fn close(&mut self, conn: &mut Connection<C>) -> Result<(), FbError> {
         conn.cli.free_statement(&mut self.handle, FreeStmtOp::Drop)
