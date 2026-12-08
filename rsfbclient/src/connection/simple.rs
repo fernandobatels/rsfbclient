@@ -446,6 +446,29 @@ impl SimpleConnection {
         }
     }
 
+    /// Start an explicit transaction with a protected-write table reservation.
+    /// Supply the table's catalog name without SQL quotes.
+    pub fn begin_transaction_reserving(
+        &mut self,
+        configuration: TransactionConfiguration,
+        table: &str,
+    ) -> Result<(), FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => {
+                c.begin_transaction_reserving(configuration, table)
+            }
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => {
+                c.begin_transaction_reserving(configuration, table)
+            }
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => {
+                c.begin_transaction_reserving(configuration, table)
+            }
+        }
+    }
+
     /// Commit the default transaction
     pub fn commit(&mut self) -> Result<(), FbError> {
         match &mut self.inner {

@@ -107,6 +107,41 @@ pub struct TransactionConfiguration {
     pub lock_resolution: TrLockResolution,
 }
 
+impl TransactionConfiguration {
+    /// Encode the transaction options as a Firebird transaction parameter buffer.
+    pub fn parameter_buffer(self) -> Vec<u8> {
+        let mut buffer = vec![
+            ibase::isc_tpb_version3 as u8,
+            self.isolation.into(),
+            self.data_access as u8,
+            self.lock_resolution.into(),
+        ];
+        if let TrLockResolution::Wait(Some(time)) = self.lock_resolution {
+            buffer.extend([ibase::isc_tpb_lock_timeout as u8, 4]);
+            buffer.extend(time.to_le_bytes());
+        }
+        if let TrIsolationLevel::ReadCommited(record_version) = self.isolation {
+            buffer.push(record_version as u8);
+        }
+        buffer
+    }
+
+    /// Encode the transaction options, reserving one table for protected write.
+    /// Supply a catalog identifier in the attachment character set, without quotes.
+    pub fn parameter_buffer_reserving(self, table: &[u8]) -> Result<Vec<u8>, FbError> {
+        let length = u8::try_from(table.len())
+            .map_err(|_| "Reserved table name exceeds the Firebird identifier length")?;
+        if length == 0 || table.contains(&0) {
+            return Err("Reserved table name is empty or contains a NUL byte".into());
+        }
+        let mut buffer = self.parameter_buffer();
+        buffer.extend([ibase::isc_tpb_lock_write as u8, length]);
+        buffer.extend_from_slice(table);
+        buffer.push(ibase::isc_tpb_protected as u8);
+        Ok(buffer)
+    }
+}
+
 impl Default for TransactionConfiguration {
     fn default() -> Self {
         Self {

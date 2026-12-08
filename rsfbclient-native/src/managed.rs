@@ -5,10 +5,7 @@
 //! Applications must durably record their commit decision before committing a
 //! prepared transaction. An ambiguous prepare/commit is never rolled back by Drop.
 
-use crate::{
-    connection::{transaction_buffer, IscTeb},
-    ibase,
-};
+use crate::{connection::IscTeb, ibase};
 pub use crate::{DynLoad, LinkageMarker, NativeFbAttachmentConfig, NativeFbClient, RemoteConfig};
 use rsfbclient_core::*;
 use std::{ffi::c_void, mem::ManuallyDrop, sync::mpsc, time::Duration};
@@ -66,7 +63,7 @@ impl<T: LinkageMarker> NativeTransaction<T> {
             tx.databases
                 .push(tx.client.attach_database(config, dialect, false)?);
         }
-        let tpb = transaction_buffer(configuration);
+        let tpb = configuration.parameter_buffer();
         let mut tebs: Vec<_> = tx
             .databases
             .iter_mut()

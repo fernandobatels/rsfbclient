@@ -623,30 +623,17 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         db_handle: &mut Self::DbHandle,
         confs: TransactionConfiguration,
     ) -> Result<Self::TrHandle, FbError> {
-        let mut handle = 0;
+        self.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer())
+    }
 
-        let tpb = transaction_buffer(confs);
-
-        unsafe {
-            if self.ibase.isc_start_multiple()(
-                &mut self.status[0],
-                &mut handle,
-                1,
-                &mut IscTeb {
-                    db_handle,
-                    tpb_len: tpb.len() as i32,
-                    tpb_ptr: &tpb[0],
-                } as *mut _ as _,
-            ) != 0
-            {
-                return Err(self.status.as_error(&self.ibase));
-            }
-        }
-
-        // Assert that the handle is valid
-        debug_assert_ne!(handle, 0);
-
-        Ok(handle)
+    fn begin_transaction_reserving(
+        &mut self,
+        db_handle: &mut Self::DbHandle,
+        confs: TransactionConfiguration,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
+        let table = self.charset.encode(table)?;
+        self.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
     }
 
     fn transaction_operation(
@@ -1297,24 +1284,35 @@ pub(crate) struct IscTeb {
     pub tpb_ptr: *const u8,
 }
 
-pub(crate) fn transaction_buffer(confs: TransactionConfiguration) -> Vec<u8> {
-    let mut tpb = vec![
-        ibase::isc_tpb_version3 as u8,
-        confs.isolation.into(),
-        confs.data_access as u8,
-        confs.lock_resolution.into(),
-    ];
-    if let TrLockResolution::Wait(Some(time)) = confs.lock_resolution {
-        tpb.push(ibase::isc_tpb_lock_timeout as u8);
-        tpb.push(4 as u8);
-        tpb.extend_from_slice(&time.to_le_bytes());
-    }
+impl<T: LinkageMarker> NativeFbClient<T> {
+    fn begin_transaction_with_buffer(
+        &mut self,
+        db_handle: &mut NativeDbHandle,
+        tpb: &[u8],
+    ) -> Result<NativeTrHandle, FbError> {
+        let mut handle = 0;
 
-    if let TrIsolationLevel::ReadCommited(rec) = confs.isolation {
-        tpb.push(rec as u8);
-    }
+        unsafe {
+            if self.ibase.isc_start_multiple()(
+                &mut self.status[0],
+                &mut handle,
+                1,
+                &mut IscTeb {
+                    db_handle,
+                    tpb_len: tpb.len() as i32,
+                    tpb_ptr: tpb.as_ptr(),
+                } as *mut _ as _,
+            ) != 0
+            {
+                return Err(self.status.as_error(&self.ibase));
+            }
+        }
 
-    tpb
+        // Assert that the handle is valid
+        debug_assert_ne!(handle, 0);
+
+        Ok(handle)
+    }
 }
 
 impl StmtHandleData {

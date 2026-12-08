@@ -36,7 +36,7 @@ impl<'c, C: FirebirdClient> Transaction<'c, C> {
         conn: &'c mut Connection<C>,
         confs: TransactionConfiguration,
     ) -> Result<Self, FbError> {
-        let data = TransactionData::new(conn, confs)?;
+        let data = TransactionData::new(conn, confs, None)?;
 
         Ok(Transaction { data, conn })
     }
@@ -269,8 +269,17 @@ where
     C::TrHandle: Send,
 {
     /// Start a new transaction
-    fn new(conn: &mut Connection<C>, confs: TransactionConfiguration) -> Result<Self, FbError> {
-        let handle = conn.cli.begin_transaction(&mut conn.handle, confs)?;
+    pub(crate) fn new(
+        conn: &mut Connection<C>,
+        confs: TransactionConfiguration,
+        reserved_table: Option<&str>,
+    ) -> Result<Self, FbError> {
+        let handle = match reserved_table {
+            Some(table) => conn
+                .cli
+                .begin_transaction_reserving(&mut conn.handle, confs, table),
+            None => conn.cli.begin_transaction(&mut conn.handle, confs),
+        }?;
 
         Ok(Self {
             handle,
