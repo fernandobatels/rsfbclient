@@ -462,26 +462,36 @@ impl<T: LinkageMarker> FirebirdClientDbOps for NativeFbClient<T> {
     }
 }
 
-impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
-    type DbHandle = NativeDbHandle;
-    type TrHandle = NativeTrHandle;
-    type StmtHandle = StmtHandleData;
-
-    fn set_blob_fetch_mode(&mut self, mode: rsfbclient_core::BlobFetchMode) -> Result<(), FbError> {
+impl<T: LinkageMarker> rsfbclient_core::FirebirdClientBlobOps<NativeDbHandle, NativeTrHandle>
+    for NativeFbClient<T>
+{
+    fn set_fetch_mode(&mut self, mode: rsfbclient_core::BlobFetchMode) {
         self.blob_fetch = mode;
-        Ok(())
     }
 
-    fn stream_blob(
+    fn stream(
         &mut self,
-        db: &mut Self::DbHandle,
-        tr: &mut Self::TrHandle,
+        db: &mut NativeDbHandle,
+        tr: &mut NativeTrHandle,
         blob: rsfbclient_core::BlobReference,
         options: rsfbclient_core::BlobReadOptions,
         writer: &mut dyn std::io::Write,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<rsfbclient_core::BlobReadSummary, FbError> {
         crate::column::stream_blob(db, tr, &self.ibase, blob, options, writer, cancelled)
+    }
+}
+
+impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
+    type DbHandle = NativeDbHandle;
+    type TrHandle = NativeTrHandle;
+    type StmtHandle = StmtHandleData;
+
+    fn blob_ops(
+        &mut self,
+    ) -> Option<&mut dyn rsfbclient_core::FirebirdClientBlobOps<Self::DbHandle, Self::TrHandle>>
+    {
+        Some(self)
     }
 
     fn read_array(

@@ -118,3 +118,18 @@ impl BlobReadOptions {
         Ok(bpb)
     }
 }
+
+/// Backend operations used to fetch BLOB locators and read their contents.
+/// Clients that only materialize BLOBs can omit this capability.
+pub trait FirebirdClientBlobOps<D, T> {
+    fn set_fetch_mode(&mut self, mode: BlobFetchMode);
+    fn stream(
+        &mut self,
+        database: &mut D,
+        transaction: &mut T,
+        locator: BlobReference,
+        options: BlobReadOptions,
+        writer: &mut dyn std::io::Write,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<BlobReadSummary, crate::FbError>;
+}

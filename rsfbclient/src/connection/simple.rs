@@ -7,10 +7,7 @@ use super::{paged::PageConnection, ArrayReadContext};
 use crate::{
     Connection, Execute, FbError, FromRow, IntoParams, PagedQuery, PausedPagedQuery, Queryable,
 };
-use rsfbclient_core::{
-    BlobFetchMode, BlobReadOptions, BlobReadSummary, BlobReference, StmtType,
-    TransactionConfiguration,
-};
+use rsfbclient_core::{BlobFetchMode, BlobReference, StmtType, TransactionConfiguration};
 
 #[cfg(feature = "linking")]
 use rsfbclient_native::DynLink;
@@ -26,14 +23,8 @@ use std::convert::{From, TryFrom};
 pub trait QueryCursor {
     fn fetch(&mut self) -> Result<Option<crate::Row>, FbError>;
     fn array_reader(&mut self) -> &mut dyn ArrayReadContext;
-    /// Read a deferred BLOB using this cursor's transaction.
-    fn stream_blob(
-        &mut self,
-        _blob: BlobReference,
-        _options: BlobReadOptions,
-        _writer: &mut dyn std::io::Write,
-        _cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<BlobReadSummary, FbError> {
+    /// Borrow a deferred BLOB from the transaction that owns these rows.
+    fn blob(&mut self, _locator: BlobReference) -> Result<crate::Blob<'_>, FbError> {
         Err("This cursor does not support deferred BLOBs".into())
     }
 }
@@ -49,14 +40,8 @@ impl<C: rsfbclient_core::FirebirdClient> QueryCursor
         self.tr
     }
 
-    fn stream_blob(
-        &mut self,
-        blob: BlobReference,
-        options: BlobReadOptions,
-        writer: &mut dyn std::io::Write,
-        cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<BlobReadSummary, FbError> {
-        self.tr.stream_blob(blob, options, writer, cancelled)
+    fn blob(&mut self, locator: BlobReference) -> Result<crate::Blob<'_>, FbError> {
+        self.tr.blob(locator)
     }
 }
 
@@ -103,25 +88,15 @@ impl SimpleConnection {
         }
     }
 
-    /// Stream a BLOB from the explicit transaction that fetched it.
-    pub fn stream_blob(
-        &mut self,
-        blob: BlobReference,
-        options: BlobReadOptions,
-        writer: &mut dyn std::io::Write,
-        cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<BlobReadSummary, FbError> {
+    /// Borrow the deferred BLOB identified by a locator from this transaction.
+    pub fn blob(&mut self, locator: crate::BlobReference) -> Result<crate::Blob<'_>, FbError> {
         match &mut self.inner {
             #[cfg(feature = "linking")]
-            TypeConnectionContainer::NativeDynLink(c) => {
-                c.stream_blob(blob, options, writer, cancelled)
-            }
+            TypeConnectionContainer::NativeDynLink(c) => c.blob(locator),
             #[cfg(feature = "dynamic_loading")]
-            TypeConnectionContainer::NativeDynLoad(c) => {
-                c.stream_blob(blob, options, writer, cancelled)
-            }
+            TypeConnectionContainer::NativeDynLoad(c) => c.blob(locator),
             #[cfg(feature = "pure_rust")]
-            TypeConnectionContainer::PureRust(c) => c.stream_blob(blob, options, writer, cancelled),
+            TypeConnectionContainer::PureRust(c) => c.blob(locator),
         }
     }
 

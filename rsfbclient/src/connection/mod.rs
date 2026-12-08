@@ -37,6 +37,9 @@ pub mod builders {
 mod array;
 pub use array::{Array, ArrayReadContext};
 
+mod blob;
+pub use blob::Blob;
+
 mod cancellation;
 pub(crate) mod conn_string;
 pub use cancellation::{AttachmentInterrupt, StatementCancelHandle};
@@ -352,6 +355,14 @@ impl<C: FirebirdClient> Connection<C> {
         &mut self,
         mode: rsfbclient_core::BlobFetchMode,
     ) -> Result<rsfbclient_core::BlobFetchMode, FbError> {
+        let Some(ops) = self.cli.blob_ops() else {
+            return match mode {
+                rsfbclient_core::BlobFetchMode::Eager => Ok(self.blob_fetch),
+                rsfbclient_core::BlobFetchMode::Deferred => {
+                    Err("This client does not support deferred BLOBs".into())
+                }
+            };
+        };
         if mode == rsfbclient_core::BlobFetchMode::Deferred {
             let transaction = self
                 .def_tr
@@ -360,24 +371,8 @@ impl<C: FirebirdClient> Connection<C> {
                 .ok_or("Deferred BLOB values require an explicit transaction")?;
             transaction.has_deferred_blobs = true;
         }
-        self.cli.set_blob_fetch_mode(mode)?;
+        ops.set_fetch_mode(mode);
         Ok(mem::replace(&mut self.blob_fetch, mode))
-    }
-
-    /// Stream a locator using the explicit transaction that fetched it.
-    pub fn stream_blob(
-        &mut self,
-        blob: rsfbclient_core::BlobReference,
-        options: rsfbclient_core::BlobReadOptions,
-        writer: &mut dyn std::io::Write,
-        cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<rsfbclient_core::BlobReadSummary, FbError> {
-        if !self.in_transaction {
-            return Err("Reading a deferred BLOB requires its active transaction".into());
-        }
-        self.use_transaction(self.def_confs_tr, |transaction| {
-            transaction.stream_blob(blob, options, writer, cancelled)
-        })
     }
 
     /// Prepare a statement without executing it and return its server classification.

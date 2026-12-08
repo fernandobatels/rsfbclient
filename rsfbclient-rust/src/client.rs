@@ -382,20 +382,15 @@ impl FirebirdClientDbOps for RustFbClient {
     }
 }
 
-impl FirebirdClientSqlOps for RustFbClient {
-    type DbHandle = RustDbHandle;
-    type TrHandle = RustTrHandle;
-    type StmtHandle = StmtHandleData;
-
-    fn set_blob_fetch_mode(&mut self, mode: BlobFetchMode) -> Result<(), FbError> {
+impl rsfbclient_core::FirebirdClientBlobOps<RustDbHandle, RustTrHandle> for RustFbClient {
+    fn set_fetch_mode(&mut self, mode: BlobFetchMode) {
         self.blob_fetch = mode;
-        Ok(())
     }
 
-    fn stream_blob(
+    fn stream(
         &mut self,
-        _db: &mut Self::DbHandle,
-        tr: &mut Self::TrHandle,
+        _db: &mut RustDbHandle,
+        tr: &mut RustTrHandle,
         blob: BlobReference,
         options: BlobReadOptions,
         writer: &mut dyn std::io::Write,
@@ -403,6 +398,19 @@ impl FirebirdClientSqlOps for RustFbClient {
     ) -> Result<BlobReadSummary, FbError> {
         let conn = self.conn.as_mut().ok_or("Firebird is not attached")?;
         blob_wire::stream(conn, tr, blob, options, writer, cancelled)
+    }
+}
+
+impl FirebirdClientSqlOps for RustFbClient {
+    type DbHandle = RustDbHandle;
+    type TrHandle = RustTrHandle;
+    type StmtHandle = StmtHandleData;
+
+    fn blob_ops(
+        &mut self,
+    ) -> Option<&mut dyn rsfbclient_core::FirebirdClientBlobOps<Self::DbHandle, Self::TrHandle>>
+    {
+        Some(self)
     }
 
     fn read_array(
