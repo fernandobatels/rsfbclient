@@ -12,11 +12,12 @@
 //! [ServiceManager::restore] are server paths, and the files they
 //! produce are owned by the server process.
 //!
-//! Only the NATIVE client (`linking` or `dynamic_loading` features)
-//! can speak to the service manager — the service protocol is carried
-//! by dedicated opcodes that the pure-rust wire implementation does not
-//! implement, so this module is not available with only the
-//! `pure_rust` feature.
+//! Both clients can speak to the service manager: the native one
+//! (`linking` or `dynamic_loading` features) through fbclient's
+//! `isc_service_*` calls, and the pure Rust one (`pure_rust` feature)
+//! through the `op_service_*` wire operations. The builder uses the native
+//! client when it is compiled in, and the pure Rust one otherwise;
+//! [ServiceManagerBuilder::pure_rust] chooses it explicitly.
 //!
 //! # Example
 //!
@@ -54,7 +55,10 @@ use rsfbclient_core::{ibase, FbError};
 use rsfbclient_native::DynLink;
 #[cfg(feature = "dynamic_loading")]
 use rsfbclient_native::DynLoad;
+#[cfg(feature = "native_client")]
 use rsfbclient_native::NativeServiceManager;
+#[cfg(feature = "pure_rust")]
+use rsfbclient_rust::RustServiceManager;
 
 /// Options for [ServiceManager::backup] /
 /// [ServiceManager::backup_with_output]. Default options match `gbak`.
@@ -111,8 +115,11 @@ pub struct ServiceManagerBuilder {
     user: String,
     pass: String,
     lib_path: Option<String>,
+    #[cfg(feature = "native_client")]
     wire_crypt: Option<rsfbclient_native::WireCrypt>,
     role: Option<String>,
+    expected_db: Option<String>,
+    pure_rust: bool,
 }
 
 impl Default for ServiceManagerBuilder {
@@ -123,8 +130,11 @@ impl Default for ServiceManagerBuilder {
             user: "SYSDBA".to_string(),
             pass: "masterkey".to_string(),
             lib_path: None,
+            #[cfg(feature = "native_client")]
             wire_crypt: None,
             role: None,
+            expected_db: None,
+            pure_rust: false,
         }
     }
 }
@@ -154,6 +164,7 @@ impl ServiceManagerBuilder {
         self
     }
 
+    #[cfg(feature = "native_client")]
     /// Override wire encryption for this service attachment, preserving the
     /// native client configuration when no override is specified.
     pub fn wire_crypt(&mut self, mode: rsfbclient_native::WireCrypt) -> &mut Self {
@@ -169,6 +180,21 @@ impl ServiceManagerBuilder {
         self
     }
 
+    /// The database the coming actions concern (`isc_spb_expected_db`), for
+    /// servers whose security database is chosen per database
+    /// (`SecurityDatabase` in databases.conf).
+    pub fn expected_db<S: Into<String>>(&mut self, db: S) -> &mut Self {
+        self.expected_db = Some(db.into());
+        self
+    }
+
+    /// Use the pure Rust wire client (requires the `pure_rust` feature),
+    /// even when a native client is compiled in.
+    pub fn pure_rust(&mut self) -> &mut Self {
+        self.pure_rust = true;
+        self
+    }
+
     /// Load the fbclient library from this path at runtime instead of
     /// using the dynamically linked one (requires the
     /// `dynamic_loading` feature).
@@ -179,7 +205,39 @@ impl ServiceManagerBuilder {
 
     /// Attach to the server's service manager.
     pub fn attach(&self) -> Result<ServiceManager, FbError> {
-        let mut spb = build_attach_spb(&self.user, &self.pass, self.role.as_deref())?;
+        let extra = build_attach_extras(self.role.as_deref(), self.expected_db.as_deref())?;
+        let native_wanted = self.lib_path.is_some() || cfg!(feature = "linking");
+        if self.pure_rust || !native_wanted {
+            #[cfg(feature = "pure_rust")]
+            {
+                let inner = RustServiceManager::attach(
+                    &self.host, self.port, &self.user, &self.pass, &extra,
+                )?;
+                return Ok(ServiceManager {
+                    inner: SvcContainer::PureRust(Box::new(inner)),
+                });
+            }
+            #[cfg(not(feature = "pure_rust"))]
+            if self.pure_rust {
+                return Err(FbError::from(
+                    "pure_rust() requires the 'pure_rust' feature",
+                ));
+            }
+        }
+        #[cfg(feature = "native_client")]
+        {
+            self.attach_native(&extra)
+        }
+        #[cfg(not(feature = "native_client"))]
+        Err(FbError::from(
+            "The Services API needs the 'linking', 'dynamic_loading' or 'pure_rust' feature",
+        ))
+    }
+
+    #[cfg(feature = "native_client")]
+    fn attach_native(&self, extra: &[u8]) -> Result<ServiceManager, FbError> {
+        let mut spb = build_attach_spb(&self.user, &self.pass)?;
+        spb.extend_from_slice(extra);
         if let Some(mode) = self.wire_crypt {
             let setting = format!("WireCrypt = {}", mode.as_str());
             spb.extend_from_slice(&[ibase::isc_spb_config as u8, setting.len() as u8]);
@@ -229,6 +287,8 @@ enum SvcContainer {
     Linking(NativeServiceManager<DynLink>),
     #[cfg(feature = "dynamic_loading")]
     DynLoad(NativeServiceManager<DynLoad>),
+    #[cfg(feature = "pure_rust")]
+    PureRust(Box<RustServiceManager>),
 }
 
 /// An attachment to a Firebird server's service manager.
@@ -367,24 +427,35 @@ impl ServiceManager {
             SvcContainer::Linking(s) => s.detach(),
             #[cfg(feature = "dynamic_loading")]
             SvcContainer::DynLoad(s) => s.detach(),
+            #[cfg(feature = "pure_rust")]
+            SvcContainer::PureRust(s) => s.detach(),
         }
     }
 
-    fn start(&mut self, request: &[u8]) -> Result<(), FbError> {
+    /// Start a raw service action: `request` is the action byte followed by
+    /// its arguments (`isc_service_start`'s request buffer). Read its output
+    /// with [ServiceManager::query].
+    pub fn start(&mut self, request: &[u8]) -> Result<(), FbError> {
         match &mut self.inner {
             #[cfg(feature = "linking")]
             SvcContainer::Linking(s) => s.start(request),
             #[cfg(feature = "dynamic_loading")]
             SvcContainer::DynLoad(s) => s.start(request),
+            #[cfg(feature = "pure_rust")]
+            SvcContainer::PureRust(s) => s.start(request),
         }
     }
 
-    fn query(&mut self, send: &[u8], receive: &[u8], buffer: &mut [u8]) -> Result<(), FbError> {
+    /// Raw service query (`isc_service_query`): the reply to the `receive`
+    /// items is written into `buffer`.
+    pub fn query(&mut self, send: &[u8], receive: &[u8], buffer: &mut [u8]) -> Result<(), FbError> {
         match &mut self.inner {
             #[cfg(feature = "linking")]
             SvcContainer::Linking(s) => s.query(send, receive, buffer),
             #[cfg(feature = "dynamic_loading")]
             SvcContainer::DynLoad(s) => s.query(send, receive, buffer),
+            #[cfg(feature = "pure_rust")]
+            SvcContainer::PureRust(s) => s.query(send, receive, buffer),
         }
     }
 
@@ -413,7 +484,8 @@ impl ServiceManager {
 
 /// Version-2 attach SPB: version tags + credentials, each argument a
 /// tag byte, a ONE-byte length and the bytes.
-fn build_attach_spb(user: &str, pass: &str, role: Option<&str>) -> Result<Vec<u8>, FbError> {
+#[cfg(feature = "native_client")]
+fn build_attach_spb(user: &str, pass: &str) -> Result<Vec<u8>, FbError> {
     let mut spb = vec![
         ibase::isc_spb_version as u8,
         ibase::isc_spb_current_version as u8,
@@ -424,11 +496,25 @@ fn build_attach_spb(user: &str, pass: &str, role: Option<&str>) -> Result<Vec<u8
     spb.push(ibase::isc_spb_password as u8);
     spb.push(pass.len() as u8);
     spb.extend_from_slice(pass.as_bytes());
-    if let Some(role) = role.filter(|role| !role.is_empty()) {
-        let length = u8::try_from(role.len())
-            .map_err(|_| FbError::from("Services API role name exceeds the attach SPB limit"))?;
-        spb.extend_from_slice(&[ibase::isc_spb_sql_role_name as u8, length]);
-        spb.extend_from_slice(role.as_bytes());
+    Ok(spb)
+}
+
+/// Attach arguments other than the credentials, shared by both clients:
+/// the utility role and the expected database, each a tag, a ONE-byte
+/// length and the bytes. Unset or empty values add nothing.
+fn build_attach_extras(role: Option<&str>, expected_db: Option<&str>) -> Result<Vec<u8>, FbError> {
+    let mut spb = Vec::new();
+    for (tag, value, what) in [
+        (ibase::isc_spb_sql_role_name, role, "role name"),
+        (ibase::isc_spb_expected_db, expected_db, "expected database"),
+    ] {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            let length = u8::try_from(value.len()).map_err(|_| {
+                FbError::from(format!("Services API {what} exceeds the attach SPB limit"))
+            })?;
+            spb.extend_from_slice(&[tag as u8, length]);
+            spb.extend_from_slice(value.as_bytes());
+        }
     }
     Ok(spb)
 }
@@ -483,27 +569,32 @@ mod attach_role_tests {
     use super::*;
 
     #[test]
-    fn unset_and_empty_roles_preserve_default_spb() {
-        assert_eq!(
-            build_attach_spb("user", "pass", None).unwrap(),
-            build_attach_spb("user", "pass", Some("")).unwrap()
-        );
+    fn unset_and_empty_roles_add_nothing() {
+        assert!(build_attach_extras(None, None).unwrap().is_empty());
+        assert!(build_attach_extras(Some(""), Some("")).unwrap().is_empty());
     }
 
     #[test]
     fn role_uses_byte_length_and_preserves_utility_quoting() {
         let role = "\"Роль\"";
-        let default = build_attach_spb("user", "pass", None).unwrap();
-        let spb = build_attach_spb("user", "pass", Some(role)).unwrap();
-        assert_eq!(&spb[..default.len()], default.as_slice());
+        let spb = build_attach_extras(Some(role), None).unwrap();
         assert_eq!(
-            &spb[default.len()..default.len() + 2],
+            &spb[..2],
             &[ibase::isc_spb_sql_role_name as u8, role.len() as u8]
         );
-        assert_eq!(&spb[default.len() + 2..], role.as_bytes());
-        assert!(build_attach_spb("user", "pass", Some(&"r".repeat(255))).is_ok());
-        assert!(build_attach_spb("user", "pass", Some(&"r".repeat(256))).is_err());
+        assert_eq!(&spb[2..], role.as_bytes());
+        assert!(build_attach_extras(Some(&"r".repeat(255)), None).is_ok());
+        assert!(build_attach_extras(Some(&"r".repeat(256)), None).is_err());
         // The limit is bytes, even if the role contains fewer than 256 chars.
-        assert!(build_attach_spb("user", "pass", Some(&"Ж".repeat(128))).is_err());
+        assert!(build_attach_extras(Some(&"Ж".repeat(128)), None).is_err());
+    }
+
+    #[test]
+    fn expected_db_follows_the_role() {
+        let spb = build_attach_extras(Some("R"), Some("/d/a.fdb")).unwrap();
+        let mut expected = vec![ibase::isc_spb_sql_role_name as u8, 1, b'R'];
+        expected.extend_from_slice(&[ibase::isc_spb_expected_db as u8, 8]);
+        expected.extend_from_slice(b"/d/a.fdb");
+        assert_eq!(spb, expected);
     }
 }
