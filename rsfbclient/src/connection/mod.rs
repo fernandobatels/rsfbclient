@@ -314,6 +314,13 @@ impl<C: FirebirdClient> Connection<C> {
         self.with_transaction(|tr| tr.prepare(sql, named_params)?.describe())
     }
 
+    /// Release cached prepared statements while retaining the attachment and
+    /// transaction. Future executions reuse the configured cache capacity.
+    /// Explicitly prepared statements and paused cursors are unaffected.
+    pub fn clear_statement_cache(&mut self) -> Result<(), FbError> {
+        StmtCache::clear(self)
+    }
+
     /// Enable or disable measurement of statement preparation on this connection.
     ///
     /// Timing is disabled by default. It excludes binding, execution and fetch.

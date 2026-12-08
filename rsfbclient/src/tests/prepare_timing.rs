@@ -24,4 +24,23 @@ mk_tests_default! {
         assert!(conn.last_prepare_duration().is_zero());
         Ok(())
     }
+
+    #[test]
+    fn clearing_the_cache_preserves_the_active_transaction() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().connect()?.into();
+        conn.begin_transaction()?;
+        conn.set_prepare_timing_enabled(true);
+        let sql = "SELECT CURRENT_TRANSACTION FROM RDB$DATABASE";
+        let first: Option<(i64,)> = conn.query_first(sql, ())?;
+        assert!(first.is_some());
+        assert_eq!(conn.query_first(sql, ())?, first);
+        assert!(conn.last_prepare_duration().is_zero());
+
+        conn.clear_statement_cache()?;
+        assert_eq!(conn.query_first(sql, ())?, first);
+        assert!(!conn.last_prepare_duration().is_zero());
+        assert_eq!(conn.query_first(sql, ())?, first);
+        assert!(conn.last_prepare_duration().is_zero());
+        conn.rollback()
+    }
 }

@@ -120,11 +120,22 @@ where
     /// Closes all statements in the cache.
     /// Needs to be called before dropping the cache.
     pub fn close_all(conn: &mut Connection<C>) {
-        let mut stmt_cache = mem::replace(&mut conn.stmt_cache, StmtCache::new(0));
+        let _ = Self::close_cached(conn, 0);
+    }
 
+    pub(super) fn clear(conn: &mut Connection<C>) -> Result<(), FbError> {
+        let capacity = conn.stmt_cache.cache.capacity();
+        Self::close_cached(conn, capacity)
+    }
+
+    fn close_cached(conn: &mut Connection<C>, capacity: usize) -> Result<(), FbError> {
+        let mut stmt_cache = mem::replace(&mut conn.stmt_cache, StmtCache::new(capacity));
+        let mut first_error = Ok(());
         for (_, stmt) in stmt_cache.cache.iter_mut() {
-            stmt.close(conn).ok();
+            let closed = stmt.close(conn);
+            first_error = first_error.and(closed);
         }
+        first_error
     }
 }
 
