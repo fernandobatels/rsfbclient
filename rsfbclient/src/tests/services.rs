@@ -3,18 +3,22 @@
 //!
 //! Services API tests
 //!
-//! The Services API needs the native client and a remote server, so
-//! unlike the other test modules these are plain feature-gated tests
-//! rather than mk_tests_default! copies: there is exactly one service
-//! manager implementation per native linkage, and the pure-rust client
-//! cannot reach it at all.
+//! The Services API needs a remote server, so unlike the other test
+//! modules these are plain feature-gated tests rather than
+//! mk_tests_default! copies: they run against the native service manager
+//! when a native client is compiled in, and against the pure Rust one
+//! otherwise.
 //!
 //! Note that every path handed to a service action is a SERVER path;
 //! the tests use relative paths, which the server resolves against its
 //! own environment — the same convention the database tests use.
 
 #![cfg(all(
-    any(feature = "linking", feature = "dynamic_loading"),
+    any(
+        feature = "linking",
+        feature = "dynamic_loading",
+        feature = "pure_rust"
+    ),
     not(feature = "embedded_tests")
 ))]
 
@@ -45,6 +49,21 @@ fn svc() -> Result<ServiceManager, FbError> {
         .pass("masterkey")
         .with_dyn_load(libfbclient)
         .attach()
+}
+
+#[cfg(not(any(feature = "linking", feature = "dynamic_loading")))]
+fn svc() -> Result<ServiceManager, FbError> {
+    ServiceManager::builder()
+        .host("localhost")
+        .user("SYSDBA")
+        .pass("masterkey")
+        .pure_rust()
+        .attach()
+}
+
+#[cfg(not(any(feature = "linking", feature = "dynamic_loading")))]
+fn cbuilder() -> builders::PureRustConnectionBuilder {
+    crate::builder_pure_rust()
 }
 
 #[cfg(feature = "linking")]
