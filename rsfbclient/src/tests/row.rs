@@ -722,6 +722,7 @@ mod raw_stream {
             RawValue::Decimal(d) => d.to_string(),
             RawValue::Boolean(b) => b.to_string(),
             RawValue::Timestamp(ts) => ts.to_string(),
+            RawValue::ZonedTimestamp(ts) => ts.utc()?.to_string(),
         })
     }
 

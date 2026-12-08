@@ -93,6 +93,7 @@ pub struct NativeFbClient<T: LinkageMarker> {
     local_engine_only: bool,
     pub(crate) status: Status,
     charset: Charset,
+    exact_zoned_timestamps: bool,
     pub(crate) text_rows: bool,
     wire_crypt: Option<WireCrypt>,
     #[cfg(feature = "dynamic_loading")]
@@ -268,6 +269,7 @@ impl DynLink {
             local_engine_only: false,
             status: Default::default(),
             charset: self.0.clone(),
+            exact_zoned_timestamps: false,
             text_rows: false,
             wire_crypt: None,
             #[cfg(feature = "dynamic_loading")]
@@ -300,6 +302,7 @@ impl DynLoad {
             local_engine_only: false,
             status: Default::default(),
             charset: self.charset.clone(),
+            exact_zoned_timestamps: false,
             text_rows: false,
             wire_crypt: None,
             #[cfg(feature = "dynamic_loading")]
@@ -698,6 +701,11 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         Ok(())
     }
 
+    fn set_exact_zoned_timestamps(&mut self) -> Result<(), FbError> {
+        self.exact_zoned_timestamps = true;
+        Ok(())
+    }
+
     fn prepare_statement(
         &mut self,
         db_handle: &mut Self::DbHandle,
@@ -809,7 +817,12 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
                 let mut buffer = if self.text_rows {
                     ColumnBuffer::from_xsqlvar_text(xcol, names.alias, &self.charset)?
                 } else {
-                    ColumnBuffer::from_xsqlvar_with_name(xcol, names.alias, &self.charset)?
+                    ColumnBuffer::from_xsqlvar_with_options(
+                        xcol,
+                        names.alias,
+                        &self.charset,
+                        self.exact_zoned_timestamps,
+                    )?
                 };
                 if is_array {
                     buffer.set_array_origin(ArrayOrigin::from_names(

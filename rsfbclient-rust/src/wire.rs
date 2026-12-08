@@ -1094,6 +1094,11 @@ trait RowSink {
         ts: ibase::ISC_TIMESTAMP,
     ) -> Result<(), FbError>;
 
+    fn zoned_timestamp(
+        &mut self,
+        var: &XSqlVar,
+        timestamp: rsfbclient_core::ZonedTimestamp,
+    ) -> Result<(), FbError>;
     fn boolean(&mut self, var: &XSqlVar, sqltype: u32, value: bool) -> Result<(), FbError>;
 
     fn array(&mut self, _var: &XSqlVar, _id: rsfbclient_core::ArrayId) -> Result<(), FbError> {
@@ -1172,6 +1177,19 @@ impl RowSink for ParsedColumnSink<'_> {
             var,
             sqltype,
             SqlType::Timestamp(rsfbclient_core::date_time::decode_timestamp(ts)),
+        );
+        Ok(())
+    }
+
+    fn zoned_timestamp(
+        &mut self,
+        var: &XSqlVar,
+        timestamp: rsfbclient_core::ZonedTimestamp,
+    ) -> Result<(), FbError> {
+        self.push(
+            var,
+            ibase::SQL_TIMESTAMP_TZ,
+            SqlType::ZonedTimestamp(timestamp),
         );
         Ok(())
     }
@@ -1279,6 +1297,19 @@ impl RowSink for ColumnSink<'_> {
         Ok(())
     }
 
+    fn zoned_timestamp(
+        &mut self,
+        var: &XSqlVar,
+        timestamp: rsfbclient_core::ZonedTimestamp,
+    ) -> Result<(), FbError> {
+        self.push(
+            var,
+            ibase::SQL_TIMESTAMP_TZ,
+            SqlType::ZonedTimestamp(timestamp),
+        );
+        Ok(())
+    }
+
     fn boolean(&mut self, var: &XSqlVar, sqltype: u32, value: bool) -> Result<(), FbError> {
         self.push(var, sqltype, SqlType::Boolean(value));
         Ok(())
@@ -1350,6 +1381,15 @@ impl RowSink for RawSink<'_> {
         self.out.push(RawValue::Timestamp(
             rsfbclient_core::date_time::decode_timestamp(ts),
         ));
+        Ok(())
+    }
+
+    fn zoned_timestamp(
+        &mut self,
+        _var: &XSqlVar,
+        timestamp: rsfbclient_core::ZonedTimestamp,
+    ) -> Result<(), FbError> {
+        self.out.push(RawValue::ZonedTimestamp(timestamp));
         Ok(())
     }
 
@@ -1479,6 +1519,24 @@ fn decode_row<S: RowSink>(
                     sink.null(var, sqltype)?
                 } else {
                     sink.timestamp(var, sqltype, ts)?
+                }
+            }
+
+            ibase::SQL_TIMESTAMP_TZ_EX => {
+                let timestamp = rsfbclient_core::ZonedTimestamp {
+                    utc_date: resp.get_i32()?,
+                    utc_time: resp.get_u32()?,
+                    // The server encodes Firebird's unsigned zone ID as XDR short.
+                    zone_id: i16::try_from(resp.get_i32()?)
+                        .map_err(|_| "Invalid Firebird time zone ID")?
+                        as u16,
+                    offset_minutes: i16::try_from(resp.get_i32()?)
+                        .map_err(|_| "Invalid Firebird time zone offset")?,
+                };
+                if read_null(resp, col_index)? {
+                    sink.null(var, sqltype)?;
+                } else {
+                    sink.zoned_timestamp(var, timestamp)?;
                 }
             }
 

@@ -4,6 +4,32 @@ mk_tests_default! {
     use rsfbclient_core::ibase;
 
     #[test]
+    fn exact_zoned_timestamps_distinguish_the_repeated_local_hour() -> Result<(), FbError> {
+        use crate::ZonedTimestamp;
+        let mut conn = cbuilder().exact_zoned_timestamps(true).connect()?;
+        if conn.server_engine()? < EngineVersion::V4 {
+            return Ok(());
+        }
+
+        let sql = "SELECT             TIMESTAMP '2024-10-27 00:30:00.1234 UTC' AT TIME ZONE 'Europe/Prague',             TIMESTAMP '2024-10-27 01:30:00.1234 UTC' AT TIME ZONE 'Europe/Prague',             CAST(NULL AS TIMESTAMP WITH TIME ZONE) FROM RDB$DATABASE";
+        let (early, late, null): (ZonedTimestamp, ZonedTimestamp, Option<ZonedTimestamp>) =
+            conn.query_first(sql, ())?.unwrap();
+        assert_eq!(early.zone_id, late.zone_id);
+        assert_eq!((early.offset_minutes, late.offset_minutes), (120, 60));
+        assert!(null.is_none());
+        let expected = chrono::NaiveDate::from_ymd_opt(2024, 10, 27).unwrap()
+            .and_hms_micro_opt(0, 30, 0, 123_400).unwrap();
+        assert_eq!(early.utc()?, expected);
+        assert_eq!(late.utc()? - early.utc()?, chrono::Duration::hours(1));
+
+        let bind = "SELECT CAST(? AS TIMESTAMP WITH TIME ZONE) FROM RDB$DATABASE";
+        for value in [early, late] {
+            assert_eq!(conn.query_first::<_, (ZonedTimestamp,)>(bind, (value,))?, Some((value,)));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn extended_scalars_keep_server_text_and_original_types() -> Result<(), FbError> {
         let mut conn = cbuilder().connect()?;
         if conn.server_engine()? < EngineVersion::V4 {
