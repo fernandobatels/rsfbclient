@@ -414,6 +414,24 @@ impl SimpleConnection {
         }
     }
 
+    /// Prepare a statement and read its access plan without executing it.
+    ///
+    /// Set `named_params` to parse named parameters as in [`Transaction::prepare`](crate::Transaction::prepare).
+    pub fn statement_plan(
+        &mut self,
+        sql: &str,
+        named_params: bool,
+    ) -> Result<rsfbclient_core::StmtPlan, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.statement_plan(sql, named_params),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.statement_plan(sql, named_params),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.statement_plan(sql, named_params),
+        }
+    }
+
     /// Begins a new transaction, and instructs all the `query` and `execute` methods
     /// performed in the [`SimpleConnection`] type to not automatically commit and rollback
     /// until [`commit`][`SimpleConnection::commit`] or [`rollback`][`SimpleConnection::rollback`] are called

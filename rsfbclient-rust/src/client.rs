@@ -587,6 +587,23 @@ impl FirebirdClientSqlOps for RustFbClient {
         })
     }
 
+    fn statement_plan(
+        &mut self,
+        statement: &mut Self::StmtHandle,
+    ) -> Result<rsfbclient_core::StmtPlan, FbError> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| FbError::from("Client is not connected"))?;
+        let charset = conn.charset.clone();
+        rsfbclient_core::read_statement_plan(&charset, |request| {
+            conn.socket
+                .write_all(&info_sql(statement.handle.0, request))?;
+            conn.socket.flush()?;
+            Ok(conn.read_response()?.data.to_vec())
+        })
+    }
+
     fn free_statement(
         &mut self,
         stmt_handle: &mut Self::StmtHandle,
