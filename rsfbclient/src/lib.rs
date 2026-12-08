@@ -199,6 +199,7 @@ pub use rsfbclient_core::{
     StmtType,
 };
 
+pub use rsfbclient_core::DatabaseIdentity;
 #[doc(hidden)]
 pub use rsfbclient_core::{charset, Charset, FixedDecimal};
 

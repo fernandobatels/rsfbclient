@@ -167,6 +167,39 @@ impl<C: FirebirdClient> Connection<C> {
         })
     }
 
+    /// Request an attachment counter without starting or changing a transaction.
+    pub fn probe_attachment(&mut self) -> Result<(), FbError> {
+        self.cli.database_info(
+            &mut self.handle,
+            &[rsfbclient_core::ibase::db_info_types_isc_info_reads as u8],
+            &mut [0; 32],
+        )
+    }
+
+    /// Read the engine's database GUID and file ID without querying SQL tables.
+    /// Returns an error when an older server does not expose both identifiers.
+    pub fn database_identity(&mut self) -> Result<rsfbclient_core::DatabaseIdentity, FbError> {
+        let mut buffer = [0; 512];
+        self.cli.database_info(
+            &mut self.handle,
+            &rsfbclient_core::DATABASE_IDENTITY_ITEMS,
+            &mut buffer,
+        )?;
+        rsfbclient_core::parse_database_identity(&buffer)
+    }
+
+    /// List limbo transaction IDs that are visible to this attachment.
+    /// A truncated or incomplete server response is reported as an error.
+    pub fn limbo_ids(&mut self) -> Result<Vec<u64>, FbError> {
+        let mut buffer = vec![0; i16::MAX as usize];
+        self.cli.database_info(
+            &mut self.handle,
+            &rsfbclient_core::LIMBO_TRANSACTION_ITEM,
+            &mut buffer,
+        )?;
+        rsfbclient_core::parse_limbo_ids(&buffer)
+    }
+
     /// Drop the current database
     pub fn drop_database(mut self) -> Result<(), FbError> {
         if let Some(cancel) = self.statement_cancel.take() {
