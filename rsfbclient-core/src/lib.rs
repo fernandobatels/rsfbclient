@@ -11,6 +11,7 @@ pub(crate) mod error;
 pub mod ibase;
 mod params;
 mod row;
+pub mod services;
 mod sql_params;
 mod statement_info;
 mod transaction;

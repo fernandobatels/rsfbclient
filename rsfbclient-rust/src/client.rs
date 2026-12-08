@@ -5,8 +5,9 @@ use std::{
     collections::VecDeque,
     env,
     io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use crate::{
@@ -210,6 +211,22 @@ impl RustFbClient {
             charset,
         }
     }
+    /// Bound every read and write on the attachment's socket. See
+    /// [`FirebirdClientDbOps::set_io_timeout`].
+    fn bound_io(&self, timeout: Option<Duration>) -> Result<bool, FbError> {
+        let Some(connection) = self.conn.as_ref() else {
+            return Ok(false);
+        };
+        let socket = match &connection.socket {
+            FbStream::Plain(socket, _) => socket.try_clone()?,
+            FbStream::Arc4(socket) => socket.clone_socket()?,
+        };
+        // A cloned handle shares the socket, so the limits apply to both.
+        socket.set_read_timeout(timeout)?;
+        socket.set_write_timeout(timeout)?;
+        Ok(true)
+    }
+
     /// Clone the transport handle for shutting down a disposable connection.
     pub fn clone_socket(&self) -> Result<TcpStream, FbError> {
         let connection = self.conn.as_ref().ok_or("Firebird is not attached")?;
@@ -264,6 +281,10 @@ impl RustFbClient {
 impl FirebirdClientDbOps for RustFbClient {
     type DbHandle = RustDbHandle;
     type AttachmentConfig = RustFbClientAttachmentConfig;
+
+    fn set_io_timeout(&mut self, timeout: Option<Duration>) -> Result<bool, FbError> {
+        self.bound_io(timeout)
+    }
 
     fn attach_database(
         &mut self,
@@ -696,7 +717,7 @@ impl RustFbClient {
 }
 
 impl FirebirdWireConnection {
-    /// Start a connection to the firebird server
+    /// Start a connection to the firebird server, for a database attach
     pub fn connect(
         host: &str,
         port: u16,
@@ -705,7 +726,23 @@ impl FirebirdWireConnection {
         pass: &str,
         charset: Charset,
     ) -> Result<Self, FbError> {
-        let socket = TcpStream::connect((host, port))?;
+        Self::connect_for(host, port, WireOp::Attach, db_name, user, pass, charset)
+    }
+
+    /// Start a connection to the firebird server for `operation` (`op_attach`
+    /// on a database, `op_service_attach` on the service manager), running
+    /// the protocol negotiation and the authentication handshake. The attach
+    /// itself is sent by the caller.
+    pub(crate) fn connect_for(
+        host: &str,
+        port: u16,
+        operation: WireOp,
+        db_name: &str,
+        user: &str,
+        pass: &str,
+        charset: Charset,
+    ) -> Result<Self, FbError> {
+        let socket = connect_tcp(host, port)?;
         // The wire protocol is request/response with small writes, so Nagle has
         // nothing to coalesce and every statement waits out a delayed ACK
         // (~40ms). Measured against Firebird 2.5: SELECT 1 FROM RDB$DATABASE
@@ -729,6 +766,7 @@ impl FirebirdWireConnection {
         let srp_key: [u8; 32] = rand::random();
 
         let req = connect(
+            operation,
             db_name,
             user,
             &username,
@@ -750,9 +788,40 @@ impl FirebirdWireConnection {
             parse_accept(resp)
         })?;
 
+        // Whether the password was verified during this handshake, so the
+        // attach must not carry it again.
+        let mut verified = continue_auth;
+
         if let Some(auth_plugin) = &mut auth_plugin {
+            // Every pass after the first follows an op_cont_auth we sent: the
+            // server's answer to it arrived as `auth_plugin`.
+            let mut round = 0;
             loop {
+                round += 1;
                 match auth_plugin.kind {
+                    AuthPluginType::Legacy => {
+                        // Asked on op_cond_accept, or mid-exchange after an SRP
+                        // round: answer with op_cont_auth now. On op_accept_data
+                        // (WireCrypt = Disabled) the hash goes in the attach DPB
+                        // instead — Firebird 5 rejects an extra round there.
+                        if continue_auth || round > 1 {
+                            socket.write_all(&cont_auth(
+                                legacy_auth_data(pass).as_bytes(),
+                                AuthPluginType::Legacy,
+                                AuthPluginType::plugin_list(),
+                                &[],
+                            ))?;
+                            socket.flush()?;
+
+                            // op_response: a login error comes back as Err.
+                            // No session key exists, so no wire encryption
+                            // follows; a server with WireCrypt = Required
+                            // refuses this login.
+                            read_response(&mut socket, &mut buff, &mut pending, &mut 0)?;
+                            verified = true;
+                        }
+                        break;
+                    }
                     plugin @ AuthPluginType::Srp => {
                         let srp = SrpClient::<sha1::Sha1>::new(&srp_key, &SRP_GROUP);
 
@@ -855,7 +924,7 @@ impl FirebirdWireConnection {
             lazy_count: 0,
             inline_blob_size,
             charset,
-            auth_plugin: if continue_auth {
+            auth_plugin: if verified {
                 // Already authenticated
                 None
             } else {
@@ -866,6 +935,101 @@ impl FirebirdWireConnection {
             event_channel: None,
             next_event_id: 1,
         })
+    }
+
+    /// Attach to the service manager of the connected server. The connection
+    /// must have been opened with [`Self::connect_for`] and
+    /// `WireOp::ServiceAttach`. `extra_spb` holds further encoded attach
+    /// arguments (role, expected database).
+    pub(crate) fn service_attach(
+        &mut self,
+        user: &str,
+        pass: &str,
+        extra_spb: &[u8],
+    ) -> Result<SvcHandle, FbError> {
+        self.socket.write_all(&service_attach(
+            user,
+            pass,
+            self.version,
+            self.auth_plugin.as_ref(),
+            &self.srp_key,
+            extra_spb,
+        )?)?;
+        self.socket.flush()?;
+
+        let resp = self.read_response()?;
+
+        Ok(SvcHandle(resp.handle))
+    }
+
+    /// Detach from the service manager
+    pub(crate) fn service_detach(&mut self, svc_handle: SvcHandle) -> Result<(), FbError> {
+        self.socket.write_all(&service_detach(svc_handle.0))?;
+        self.socket.flush()?;
+
+        self.read_response()?;
+
+        Ok(())
+    }
+
+    /// Start a service action. Returns as soon as the server accepted it: the
+    /// action then runs on the server and its output is read with
+    /// [`Self::service_query`].
+    pub(crate) fn service_start(
+        &mut self,
+        svc_handle: SvcHandle,
+        request: &[u8],
+    ) -> Result<(), FbError> {
+        self.socket
+            .write_all(&service_start(svc_handle.0, request))?;
+        self.socket.flush()?;
+
+        self.read_response()?;
+
+        Ok(())
+    }
+
+    /// Query the service manager: the server answers the `receive_items` into
+    /// a buffer of at most `buffer_length` bytes, returned as is. For
+    /// `isc_info_svc_line` this blocks until the running action has a line to
+    /// give, or has finished.
+    pub(crate) fn service_query(
+        &mut self,
+        svc_handle: SvcHandle,
+        send_items: &[u8],
+        receive_items: &[u8],
+        buffer_length: u32,
+    ) -> Result<Bytes, FbError> {
+        self.socket.write_all(&service_info(
+            svc_handle.0,
+            send_items,
+            receive_items,
+            buffer_length,
+        ))?;
+        self.socket.flush()?;
+
+        let resp = self.read_response()?;
+
+        Ok(resp.data)
+    }
+
+    /// A connection over an already-open plaintext socket, skipping the
+    /// handshake: for loopback tests against a scripted fake server.
+    #[cfg(test)]
+    pub(crate) fn test_over_socket(socket: TcpStream, version: ProtocolVersion) -> Self {
+        Self {
+            socket: FbStream::plain(socket),
+            version,
+            buff: vec![0; READ_BUFFER_LEN].into_boxed_slice(),
+            pending: Bytes::new(),
+            lazy_count: 0,
+            inline_blob_size: 0,
+            charset: rsfbclient_core::charset::UTF_8,
+            auth_plugin: None,
+            srp_key: [0; 32],
+            event_channel: None,
+            next_event_id: 1,
+        }
     }
 
     /// Create the database and attach, returning a database handle
@@ -2385,6 +2549,10 @@ pub struct DbHandle(u32);
 /// A transaction handle
 pub struct TrHandle(u32);
 
+#[derive(Debug, Clone, Copy)]
+/// A service manager attachment handle
+pub struct SvcHandle(u32);
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 /// A statement handle
 pub struct StmtHandle(u32);
@@ -2418,6 +2586,48 @@ impl FbStream {
             FbStream::Arc4(s) => s.peer_addr(),
         }
     }
+}
+
+/// How long opening the socket may take before the server counts as
+/// unreachable. The system's own limit is a minute or more.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Open the socket to `host:port`, trying each address it resolves to, each
+/// bounded by [`CONNECT_TIMEOUT`], with keep-alive tuned (see [`keep_alive`]).
+fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, FbError> {
+    let mut last = None;
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(socket) => {
+                keep_alive(&socket);
+                return Ok(socket);
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last
+        .unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{host} resolves to no address"),
+            )
+        })
+        .into())
+}
+
+/// Probe an idle connection after 30 s, every 10 s, three times: a server
+/// that vanished without closing the socket (a dropped VPN, an expired NAT
+/// entry, a host that went to sleep) is noticed within about a minute while
+/// waiting on a long query, instead of after the system's two hours. A live
+/// server answers the probes from its TCP stack, so a long query is not cut.
+/// Best effort, like Firebird's own `setKeepAlive`.
+fn keep_alive(socket: &TcpStream) {
+    let ka = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10));
+    #[cfg(not(any(target_os = "openbsd", target_os = "redox", target_os = "solaris")))]
+    let ka = ka.with_retries(3);
+    let _ = socket2::SockRef::from(socket).set_tcp_keepalive(&ka);
 }
 
 impl Read for FbStream {
@@ -3484,5 +3694,36 @@ mod cursor_execution_tests {
             conn.free_statement(&mut stmt, FreeStmtOp::Close).unwrap();
             server.join().unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn connect_tcp_enables_keep_alive() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let socket = connect_tcp(&addr.ip().to_string(), addr.port()).unwrap();
+        assert!(socket2::SockRef::from(&socket).keepalive().unwrap());
+    }
+
+    #[test]
+    fn a_bounded_read_on_a_silent_peer_fails_in_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let socket = connect_tcp(&addr.ip().to_string(), addr.port()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        socket
+            .try_clone()
+            .unwrap()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let mut buf = [0u8; 1];
+        assert!((&socket).read(&mut buf).is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
