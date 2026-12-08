@@ -5,8 +5,9 @@ use std::{
     collections::VecDeque,
     env,
     io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use crate::{
@@ -210,6 +211,22 @@ impl RustFbClient {
             charset,
         }
     }
+    /// Bound every read and write on the attachment's socket. See
+    /// [`FirebirdClientDbOps::set_io_timeout`].
+    fn bound_io(&self, timeout: Option<Duration>) -> Result<bool, FbError> {
+        let Some(connection) = self.conn.as_ref() else {
+            return Ok(false);
+        };
+        let socket = match &connection.socket {
+            FbStream::Plain(socket, _) => socket.try_clone()?,
+            FbStream::Arc4(socket) => socket.clone_socket()?,
+        };
+        // A cloned handle shares the socket, so the limits apply to both.
+        socket.set_read_timeout(timeout)?;
+        socket.set_write_timeout(timeout)?;
+        Ok(true)
+    }
+
     /// Clone the transport handle for shutting down a disposable connection.
     pub fn clone_socket(&self) -> Result<TcpStream, FbError> {
         let connection = self.conn.as_ref().ok_or("Firebird is not attached")?;
@@ -264,6 +281,10 @@ impl RustFbClient {
 impl FirebirdClientDbOps for RustFbClient {
     type DbHandle = RustDbHandle;
     type AttachmentConfig = RustFbClientAttachmentConfig;
+
+    fn set_io_timeout(&mut self, timeout: Option<Duration>) -> Result<bool, FbError> {
+        self.bound_io(timeout)
+    }
 
     fn attach_database(
         &mut self,
@@ -705,7 +726,7 @@ impl FirebirdWireConnection {
         pass: &str,
         charset: Charset,
     ) -> Result<Self, FbError> {
-        let socket = TcpStream::connect((host, port))?;
+        let socket = connect_tcp(host, port)?;
         // The wire protocol is request/response with small writes, so Nagle has
         // nothing to coalesce and every statement waits out a delayed ACK
         // (~40ms). Measured against Firebird 2.5: SELECT 1 FROM RDB$DATABASE
@@ -2420,6 +2441,48 @@ impl FbStream {
     }
 }
 
+/// How long opening the socket may take before the server counts as
+/// unreachable. The system's own limit is a minute or more.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Open the socket to `host:port`, trying each address it resolves to, each
+/// bounded by [`CONNECT_TIMEOUT`], with keep-alive tuned (see [`keep_alive`]).
+fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, FbError> {
+    let mut last = None;
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(socket) => {
+                keep_alive(&socket);
+                return Ok(socket);
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last
+        .unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{host} resolves to no address"),
+            )
+        })
+        .into())
+}
+
+/// Probe an idle connection after 30 s, every 10 s, three times: a server
+/// that vanished without closing the socket (a dropped VPN, an expired NAT
+/// entry, a host that went to sleep) is noticed within about a minute while
+/// waiting on a long query, instead of after the system's two hours. A live
+/// server answers the probes from its TCP stack, so a long query is not cut.
+/// Best effort, like Firebird's own `setKeepAlive`.
+fn keep_alive(socket: &TcpStream) {
+    let ka = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10));
+    #[cfg(not(any(target_os = "openbsd", target_os = "redox", target_os = "solaris")))]
+    let ka = ka.with_retries(3);
+    let _ = socket2::SockRef::from(socket).set_tcp_keepalive(&ka);
+}
+
 impl Read for FbStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
@@ -3484,5 +3547,36 @@ mod cursor_execution_tests {
             conn.free_statement(&mut stmt, FreeStmtOp::Close).unwrap();
             server.join().unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn connect_tcp_enables_keep_alive() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let socket = connect_tcp(&addr.ip().to_string(), addr.port()).unwrap();
+        assert!(socket2::SockRef::from(&socket).keepalive().unwrap());
+    }
+
+    #[test]
+    fn a_bounded_read_on_a_silent_peer_fails_in_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let socket = connect_tcp(&addr.ip().to_string(), addr.port()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        socket
+            .try_clone()
+            .unwrap()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let mut buf = [0u8; 1];
+        assert!((&socket).read(&mut buf).is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

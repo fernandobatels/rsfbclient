@@ -368,6 +368,20 @@ impl<C: FirebirdClient> Connection<C> {
         StmtCache::clear(self)
     }
 
+    /// Bound every socket read and write of this connection by `timeout`
+    /// (`None`: no limit, the default). A read or write that runs out fails
+    /// with an I/O error and leaves the connection unusable, so this is meant
+    /// for probing whether an idle server is still there. Returns `false`
+    /// when the client cannot do it (native connections: fbclient owns the
+    /// socket; see [`SimpleConnection::with_transport_timeout`](crate::SimpleConnection::with_transport_timeout)
+    /// for those).
+    pub fn set_io_timeout(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<bool, FbError> {
+        self.cli.set_io_timeout(timeout)
+    }
+
     /// Enable or disable measurement of statement preparation on this connection.
     ///
     /// Timing is disabled by default. It excludes binding, execution and fetch.
