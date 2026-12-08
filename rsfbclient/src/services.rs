@@ -100,6 +100,14 @@ pub struct SvcRestoreOptions {
     pub skip_data: Option<String>,
     /// Number of workers to use. Requires Firebird 5 or later.
     pub parallel_workers: Option<u32>,
+    /// Restore every index inactive (`gbak -i`): a salvage restore whose
+    /// unique or foreign keys would otherwise fail on damaged data.
+    pub deactivate_indexes: bool,
+    /// Do not recreate shadow files (`gbak -k`).
+    pub no_shadow: bool,
+    /// Commit after each table (`gbak -o`), so one table that cannot be
+    /// restored does not lose the others.
+    pub one_at_a_time: bool,
 }
 
 /// Builder for a [ServiceManager] attachment.
@@ -394,26 +402,7 @@ impl ServiceManager {
         options: SvcRestoreOptions,
         on_line: F,
     ) -> Result<(), FbError> {
-        let flags = if options.replace {
-            ibase::isc_spb_res_replace
-        } else {
-            ibase::isc_spb_res_create
-        };
-
-        let mut req = vec![ibase::isc_action_svc_restore as u8];
-        push_string_arg(&mut req, ibase::isc_spb_bkp_file as u8, backup_file)?;
-        push_string_arg(&mut req, ibase::isc_spb_dbname as u8, db_name)?;
-        push_u32_arg(&mut req, ibase::isc_spb_options as u8, flags);
-        if let Some(page_size) = options.page_size {
-            push_u32_arg(&mut req, ibase::isc_spb_res_page_size as u8, page_size);
-        }
-        push_data_options(
-            &mut req,
-            options.include_data.as_deref(),
-            options.skip_data.as_deref(),
-            options.parallel_workers,
-        )?;
-        req.push(ibase::isc_spb_verbose as u8);
+        let req = restore_request(backup_file, db_name, &options)?;
 
         self.start(&req)?;
         self.drain_output(on_line)
@@ -519,6 +508,44 @@ fn build_attach_extras(role: Option<&str>, expected_db: Option<&str>) -> Result<
     Ok(spb)
 }
 
+/// The start request of a verbose restore.
+fn restore_request(
+    backup_file: &str,
+    db_name: &str,
+    options: &SvcRestoreOptions,
+) -> Result<Vec<u8>, FbError> {
+    let mut flags = if options.replace {
+        ibase::isc_spb_res_replace
+    } else {
+        ibase::isc_spb_res_create
+    };
+    if options.deactivate_indexes {
+        flags |= ibase::isc_spb_res_deactivate_idx;
+    }
+    if options.no_shadow {
+        flags |= ibase::isc_spb_res_no_shadow;
+    }
+    if options.one_at_a_time {
+        flags |= ibase::isc_spb_res_one_at_a_time;
+    }
+
+    let mut req = vec![ibase::isc_action_svc_restore as u8];
+    push_string_arg(&mut req, ibase::isc_spb_bkp_file as u8, backup_file)?;
+    push_string_arg(&mut req, ibase::isc_spb_dbname as u8, db_name)?;
+    push_u32_arg(&mut req, ibase::isc_spb_options as u8, flags);
+    if let Some(page_size) = options.page_size {
+        push_u32_arg(&mut req, ibase::isc_spb_res_page_size as u8, page_size);
+    }
+    push_data_options(
+        &mut req,
+        options.include_data.as_deref(),
+        options.skip_data.as_deref(),
+        options.parallel_workers,
+    )?;
+    req.push(ibase::isc_spb_verbose as u8);
+    Ok(req)
+}
+
 /// Start-request string argument: tag, TWO-byte little-endian length,
 /// bytes. (Attach and start blocks use different length encodings —
 /// one of the classic Services API traps.)
@@ -596,5 +623,43 @@ mod attach_role_tests {
         expected.extend_from_slice(&[ibase::isc_spb_expected_db as u8, 8]);
         expected.extend_from_slice(b"/d/a.fdb");
         assert_eq!(spb, expected);
+    }
+}
+
+#[cfg(test)]
+mod restore_request_tests {
+    use super::*;
+
+    /// The `isc_spb_options` value of a restore request.
+    fn options_of(req: &[u8]) -> u32 {
+        // action, bkp_file (tag + u16 len + 8), dbname (tag + u16 len + 8)
+        let at = 1 + 3 + 8 + 3 + 8;
+        assert_eq!(req[at], ibase::isc_spb_options as u8);
+        u32::from_le_bytes(req[at + 1..at + 5].try_into().unwrap())
+    }
+
+    #[test]
+    fn default_restore_creates_and_keeps_indexes_active() {
+        let req = restore_request("/d/a.fbk", "/d/b.fdb", &SvcRestoreOptions::default()).unwrap();
+        assert_eq!(options_of(&req), ibase::isc_spb_res_create);
+    }
+
+    #[test]
+    fn salvage_flags_are_combined_with_replace() {
+        let options = SvcRestoreOptions {
+            replace: true,
+            deactivate_indexes: true,
+            no_shadow: true,
+            one_at_a_time: true,
+            ..Default::default()
+        };
+        let req = restore_request("/d/a.fbk", "/d/b.fdb", &options).unwrap();
+        assert_eq!(
+            options_of(&req),
+            ibase::isc_spb_res_replace
+                | ibase::isc_spb_res_deactivate_idx
+                | ibase::isc_spb_res_no_shadow
+                | ibase::isc_spb_res_one_at_a_time
+        );
     }
 }
