@@ -356,6 +356,30 @@ impl SimpleConnection {
         }
     }
 
+    /// Raw database information for `items`. See [`Connection::database_info`](crate::Connection::database_info).
+    pub fn database_info(&mut self, items: &[u8]) -> Result<Vec<u8>, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(connection) => connection.database_info(items),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(connection) => connection.database_info(items),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(connection) => connection.database_info(items),
+        }
+    }
+
+    /// Decoded health information. See [`Connection::db_info`](crate::Connection::db_info).
+    pub fn db_info(&mut self) -> Result<rsfbclient_core::dbinfo::DbInfo, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(connection) => connection.db_info(),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(connection) => connection.db_info(),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(connection) => connection.db_info(),
+        }
+    }
+
     /// Most recent preparation duration. Cached statements and disabled timing report zero.
     pub fn last_prepare_duration(&self) -> std::time::Duration {
         match &self.inner {

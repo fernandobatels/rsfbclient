@@ -6,6 +6,7 @@ pub mod charset;
 mod connection;
 mod database_info;
 pub mod date_time;
+pub mod dbinfo;
 mod decimal;
 pub(crate) mod error;
 pub mod ibase;
