@@ -49,7 +49,37 @@
 //! svc.restore("/data/mydb.fbk", "/data/mydb-copy.fdb", opts)?;
 //! ```
 
-use rsfbclient_core::{ibase, FbError};
+use rsfbclient_core::{ibase, services, FbError};
+
+pub use rsfbclient_core::services::{
+    LimboAction, LimboAdvice, LimboParticipant, LimboState, LimboTransaction, SvcAccessMode,
+    SvcInfoItem, SvcLineReply, SvcNbakKeep, SvcNbakOptions, SvcProperties, SvcRepairOptions,
+    SvcReplicaMode, SvcReserveSpace, SvcShutdownKind, SvcShutdownMode, SvcStatsOptions, SvcUser,
+    SvcValidateOptions, SvcWriteMode,
+};
+
+/// What [`ServiceManager::server_info`] reports.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SvcServerInfo {
+    /// `LI-V5.0.1.1469 Firebird 5.0`
+    pub version: String,
+    /// `Firebird/Linux/AMD/Intel/x64`
+    pub implementation: Option<String>,
+    /// `isc_info_svc_capabilities` bit mask (architecture hints).
+    pub capabilities: Option<u32>,
+    /// Firebird root directory (SYSDBA only).
+    pub root_dir: Option<String>,
+    /// Lock file directory (SYSDBA only).
+    pub lock_dir: Option<String>,
+    /// Message file directory (SYSDBA only).
+    pub msg_dir: Option<String>,
+    /// Security database path (SYSDBA only).
+    pub security_db: Option<String>,
+    /// Attachments the service process can see (SuperServer: all of them).
+    pub attachments: Option<u32>,
+    /// Databases attached in that process.
+    pub databases: Option<Vec<String>>,
+}
 
 #[cfg(feature = "linking")]
 use rsfbclient_native::DynLink;
@@ -349,31 +379,7 @@ impl ServiceManager {
         options: SvcBackupOptions,
         on_line: F,
     ) -> Result<(), FbError> {
-        let mut flags = 0u32;
-        if options.metadata_only {
-            flags |= ibase::isc_spb_bkp_metadata_only;
-        }
-        if options.ignore_checksums {
-            flags |= ibase::isc_spb_bkp_ignore_checksums;
-        }
-        if options.ignore_limbo {
-            flags |= ibase::isc_spb_bkp_ignore_limbo;
-        }
-        if options.no_garbage_collect {
-            flags |= ibase::isc_spb_bkp_no_garbage_collect;
-        }
-
-        let mut req = vec![ibase::isc_action_svc_backup as u8];
-        push_string_arg(&mut req, ibase::isc_spb_dbname as u8, db_name)?;
-        push_string_arg(&mut req, ibase::isc_spb_bkp_file as u8, backup_file)?;
-        push_u32_arg(&mut req, ibase::isc_spb_options as u8, flags);
-        push_data_options(
-            &mut req,
-            options.include_data.as_deref(),
-            options.skip_data.as_deref(),
-            options.parallel_workers,
-        )?;
-        req.push(ibase::isc_spb_verbose as u8);
+        let req = backup_request(db_name, backup_file, &options)?;
 
         self.start(&req)?;
         self.drain_output(on_line)
@@ -448,6 +454,143 @@ impl ServiceManager {
         }
     }
 
+    /// Raw service query returning the reply bytes. The buffer offered is the
+    /// largest the native API's 16-bit lengths allow.
+    pub fn info(&mut self, send: &[u8], receive: &[u8]) -> Result<Vec<u8>, FbError> {
+        let mut buffer = vec![0u8; 32000];
+        self.query(send, receive, &mut buffer)?;
+        Ok(buffer)
+    }
+
+    /// Ask for `receive` items and decode the reply.
+    pub fn info_items(&mut self, receive: &[u8]) -> Result<Vec<SvcInfoItem>, FbError> {
+        let raw = self.info(&[], receive)?;
+        Ok(services::parse_svc_items(&raw))
+    }
+
+    fn info_text(&mut self, tag: u32) -> Result<Option<String>, FbError> {
+        let items = self.info_items(&[tag as u8])?;
+        Ok(items.into_iter().find_map(|item| match item {
+            SvcInfoItem::Text { tag: t, text } if t == tag as u8 => Some(text),
+            _ => None,
+        }))
+    }
+
+    /// What the server says about itself. The SYSDBA-only items
+    /// (directories, security database, attached databases) come back `None`
+    /// for another user instead of failing the whole call.
+    pub fn server_info(&mut self) -> Result<SvcServerInfo, FbError> {
+        let version = self.server_version()?;
+        let implementation = self.info_text(ibase::isc_info_svc_implementation)?;
+        let capabilities = self
+            .info_items(&[ibase::isc_info_svc_capabilities as u8])
+            .ok()
+            .and_then(|items| {
+                items.into_iter().find_map(|item| match item {
+                    SvcInfoItem::Number { value, .. } => Some(value),
+                    _ => None,
+                })
+            });
+        let root_dir = self.info_text(ibase::isc_info_svc_get_env).ok().flatten();
+        let lock_dir = self
+            .info_text(ibase::isc_info_svc_get_env_lock)
+            .ok()
+            .flatten();
+        let msg_dir = self
+            .info_text(ibase::isc_info_svc_get_env_msg)
+            .ok()
+            .flatten();
+        let security_db = self
+            .info_text(ibase::isc_info_svc_user_dbpath)
+            .ok()
+            .flatten();
+        let (attachments, databases) = self
+            .info_items(&[ibase::isc_info_svc_svr_db_info as u8])
+            .ok()
+            .and_then(|items| {
+                items.into_iter().find_map(|item| match item {
+                    SvcInfoItem::ServerDbInfo {
+                        attachments, names, ..
+                    } => Some((Some(attachments), Some(names))),
+                    _ => None,
+                })
+            })
+            .unwrap_or((None, None));
+        Ok(SvcServerInfo {
+            version,
+            implementation,
+            capabilities,
+            root_dir,
+            lock_dir,
+            msg_dir,
+            security_db,
+            attachments,
+            databases,
+        })
+    }
+
+    /// Is the started action still running (`isc_info_svc_running`)?
+    pub fn is_running(&mut self) -> Result<bool, FbError> {
+        let items = self.info_items(&[ibase::isc_info_svc_running as u8])?;
+        Ok(items
+            .iter()
+            .any(|item| matches!(item, SvcInfoItem::Number { value, .. } if *value != 0)))
+    }
+
+    /// One line of the running action's output. With a timeout the call
+    /// returns [`SvcLineReply::Timeout`] after that many seconds of silence
+    /// instead of blocking, which keeps a caller responsive on an action that
+    /// prints nothing for a long time (sweep, validate, properties).
+    pub fn next_line(&mut self, timeout_seconds: Option<u16>) -> Result<SvcLineReply, FbError> {
+        let send = timeout_seconds
+            .map(services::svc_timeout_send_items)
+            .unwrap_or_default();
+        let mut buffer = vec![0u8; 8192];
+        self.query(&send, &[ibase::isc_info_svc_line as u8], &mut buffer)?;
+        Ok(services::parse_svc_line_reply(&buffer))
+    }
+
+    /// Drain the running action's output as raw bytes
+    /// (`isc_info_svc_to_eof`), chunk by chunk, until the server reports the
+    /// end. For the server log and other output too long for lines.
+    pub fn read_to_eof<F: FnMut(&[u8])>(&mut self, mut on_chunk: F) -> Result<(), FbError> {
+        loop {
+            let raw = self.info(&[], &[ibase::isc_info_svc_to_eof as u8])?;
+            let chunk = services::parse_svc_to_eof(&raw);
+            if !chunk.data.is_empty() {
+                on_chunk(&chunk.data);
+            }
+            if !chunk.more {
+                return Ok(());
+            }
+        }
+    }
+
+    /// `gfix -list`: the limbo transactions of `db_name` (a SERVER path or
+    /// alias), with their participants and the engine's advice.
+    pub fn limbo_list(&mut self, db_name: &str) -> Result<Vec<LimboTransaction>, FbError> {
+        self.start(&services::limbo_list_request(db_name))?;
+        let mut payload = Vec::new();
+        // The list can be split across replies at any byte; an empty payload
+        // says it is over.
+        for _ in 0..1024 {
+            let raw = self.info(&[], &[ibase::isc_info_svc_limbo_trans as u8])?;
+            let mut got = false;
+            for item in services::parse_svc_items(&raw) {
+                if let SvcInfoItem::Bytes { tag, data } = item {
+                    if tag == ibase::isc_info_svc_limbo_trans as u8 && !data.is_empty() {
+                        payload.extend_from_slice(&data);
+                        got = true;
+                    }
+                }
+            }
+            if !got {
+                break;
+            }
+        }
+        Ok(services::parse_limbo_list(&payload))
+    }
+
     /// Poll `isc_info_svc_line` until the running action's output is
     /// exhausted — the same loop `gbak -se` runs. Each drained line is
     /// handed to `on_line`.
@@ -508,8 +651,47 @@ fn build_attach_extras(role: Option<&str>, expected_db: Option<&str>) -> Result<
     Ok(spb)
 }
 
-/// The start request of a verbose restore.
-fn restore_request(
+/// The start request of a verbose backup of `db_name` into `backup_file`
+/// (both SERVER paths). [ServiceManager::backup_with_output] sends it and
+/// drains the output; a caller that wants to poll the action itself (with
+/// [ServiceManager::next_line] and a timeout, say) can [ServiceManager::start]
+/// it instead.
+pub fn backup_request(
+    db_name: &str,
+    backup_file: &str,
+    options: &SvcBackupOptions,
+) -> Result<Vec<u8>, FbError> {
+    let mut flags = 0u32;
+    if options.metadata_only {
+        flags |= ibase::isc_spb_bkp_metadata_only;
+    }
+    if options.ignore_checksums {
+        flags |= ibase::isc_spb_bkp_ignore_checksums;
+    }
+    if options.ignore_limbo {
+        flags |= ibase::isc_spb_bkp_ignore_limbo;
+    }
+    if options.no_garbage_collect {
+        flags |= ibase::isc_spb_bkp_no_garbage_collect;
+    }
+
+    let mut req = vec![ibase::isc_action_svc_backup as u8];
+    push_string_arg(&mut req, ibase::isc_spb_dbname as u8, db_name)?;
+    push_string_arg(&mut req, ibase::isc_spb_bkp_file as u8, backup_file)?;
+    push_u32_arg(&mut req, ibase::isc_spb_options as u8, flags);
+    push_data_options(
+        &mut req,
+        options.include_data.as_deref(),
+        options.skip_data.as_deref(),
+        options.parallel_workers,
+    )?;
+    req.push(ibase::isc_spb_verbose as u8);
+    Ok(req)
+}
+
+/// The start request of a verbose restore of `backup_file` into `db_name`
+/// (both SERVER paths). See [backup_request].
+pub fn restore_request(
     backup_file: &str,
     db_name: &str,
     options: &SvcRestoreOptions,
