@@ -31,6 +31,7 @@ mk_tests_default! {
         assert_eq!(desc.parameters[1].scale, -4);
         assert_eq!(desc.columns[0].name, alias);
         assert_eq!(desc.columns[0].relation.as_deref(), Some("RSFB_DESCRIBE"));
+        assert_eq!(desc.columns[0].relation_alias.as_deref(), Some("D"));
         assert_eq!(desc.columns[0].field.as_deref(), Some("TOTAL"));
         assert_eq!(desc.columns[0].sql_type, ibase::SQL_INT64);
         assert_eq!(desc.columns[0].scale, -4);
@@ -52,6 +53,20 @@ mk_tests_default! {
         cleanup.execute("DROP TABLE RSFB_DESCRIBE", ())?;
         cleanup.execute("DROP SEQUENCE RSFB_DESCRIBE_PROBE", ())?;
         Ok(())
+    }
+
+    #[test]
+    fn explicit_transaction_reports_result_columns_without_rows() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().connect()?.into();
+        let mut transaction = crate::SimpleTransaction::new(&mut conn, TransactionConfiguration::default())?;
+        let mut columns = Vec::new();
+        let mut rows = transaction.query_iter_with_columns::<_, crate::Row>(
+            "SELECT 1 AS EMPTY_VALUE FROM RDB$DATABASE WHERE 1 = 0", (), &mut columns,
+        )?;
+        assert_eq!(columns, ["EMPTY_VALUE"]);
+        assert!(rows.next().is_none());
+        drop(rows);
+        transaction.rollback()
     }
 
     #[test]

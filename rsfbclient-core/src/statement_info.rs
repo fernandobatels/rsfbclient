@@ -96,6 +96,7 @@ fn read_descriptors(
         ibase::isc_info_sql_relation as u8,
         ibase::isc_info_sql_owner as u8,
         ibase::isc_info_sql_alias as u8,
+        ibase::isc_info_sql_relation_alias as u8,
     ];
     let mut descriptors = Vec::new();
     let mut expected_count = None;
@@ -186,6 +187,9 @@ fn parse_page(
                     }
                     ibase::isc_info_sql_relation if !value.is_empty() => {
                         desc.relation = Some(charset.decode(value)?);
+                    }
+                    ibase::isc_info_sql_relation_alias if !value.is_empty() => {
+                        desc.relation_alias = Some(charset.decode(value)?);
                     }
                     ibase::isc_info_sql_owner if !value.is_empty() => {
                         desc.owner = Some(charset.decode(value)?);

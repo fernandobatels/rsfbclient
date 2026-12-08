@@ -172,6 +172,34 @@ impl<'c> SimpleTransaction<'c> {
         }
     }
 
+    /// Open a query in this transaction and return its column names, even for
+    /// an empty result. The names describe the same execution as the iterator.
+    pub fn query_iter_with_columns<'a, P, R>(
+        &'a mut self,
+        sql: &str,
+        params: P,
+        columns: &mut Vec<String>,
+    ) -> Result<Box<dyn Iterator<Item = Result<R, FbError>> + 'a>, FbError>
+    where
+        P: IntoParams,
+        R: FromRow + 'static,
+    {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeTransactionContainer::NativeDynLink(tr) => {
+                tr.query_iter_with_columns(sql, params, Some(columns))
+            }
+            #[cfg(feature = "dynamic_loading")]
+            TypeTransactionContainer::NativeDynLoad(tr) => {
+                tr.query_iter_with_columns(sql, params, Some(columns))
+            }
+            #[cfg(feature = "pure_rust")]
+            TypeTransactionContainer::PureRust(tr) => {
+                tr.query_iter_with_columns(sql, params, Some(columns))
+            }
+        }
+    }
+
     // TODO: add the prepare() method
 }
 
