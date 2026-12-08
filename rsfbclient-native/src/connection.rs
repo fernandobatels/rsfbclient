@@ -90,6 +90,7 @@ type NativeStmtHandle = ibase::isc_stmt_handle;
 /// Client that wraps the native fbclient library
 pub struct NativeFbClient<T: LinkageMarker> {
     pub(crate) ibase: T::L,
+    local_engine_only: bool,
     pub(crate) status: Status,
     charset: Charset,
     pub(crate) text_rows: bool,
@@ -99,6 +100,12 @@ pub struct NativeFbClient<T: LinkageMarker> {
 }
 
 impl<T: LinkageMarker> NativeFbClient<T> {
+    /// Restrict hostless attachments to the local Firebird engine. Requires
+    /// a Firebird 3+ client and the matching local engine provider.
+    pub fn local_engine_only(&mut self) {
+        self.local_engine_only = true;
+    }
+
     /// Request a server-side counter without starting or touching a transaction.
     pub fn probe_attachment(&mut self, handle: &mut NativeDbHandle) -> Result<(), FbError> {
         self.database_info(
@@ -251,6 +258,7 @@ impl DynLink {
     pub fn to_client(&self) -> NativeFbClient<DynLink> {
         let result: NativeFbClient<DynLink> = NativeFbClient {
             ibase: ibase::IBaseLinking,
+            local_engine_only: false,
             status: Default::default(),
             charset: self.0.clone(),
             text_rows: false,
@@ -282,6 +290,7 @@ impl DynLoad {
 
         let result: NativeFbClient<DynLoad> = NativeFbClient {
             ibase: load_result,
+            local_engine_only: false,
             status: Default::default(),
             charset: self.charset.clone(),
             text_rows: false,
@@ -1230,8 +1239,13 @@ impl<T: LinkageMarker> NativeFbClient<T> {
                 dpb.extend(pass_str.bytes());
             };
 
-            if let Some(mode) = self.wire_crypt {
-                let setting = format!("WireCrypt = {}", mode.as_str());
+            let setting = if self.local_engine_only && config.remote.is_none() {
+                Some("Providers = Engine13, Engine12".to_owned())
+            } else {
+                self.wire_crypt
+                    .map(|mode| format!("WireCrypt = {}", mode.as_str()))
+            };
+            if let Some(setting) = setting {
                 dpb.extend_from_slice(&[ibase::isc_dpb_config as u8, setting.len() as u8]);
                 dpb.extend_from_slice(setting.as_bytes());
             }

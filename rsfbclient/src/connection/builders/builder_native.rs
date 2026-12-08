@@ -72,6 +72,7 @@ pub struct NativeConnectionBuilder<LinkageType, ConnectionType> {
     lib_path: Option<String>,
     page_size: Option<u32>,
     wire_crypt: Option<WireCrypt>,
+    local_engine_only: bool,
 }
 
 impl<A, B> From<&NativeConnectionBuilder<A, B>>
@@ -116,6 +117,9 @@ where
         if let Some(mode) = self.wire_crypt {
             client.wire_crypt(mode);
         }
+        if self.local_engine_only {
+            client.local_engine_only();
+        }
         Ok(client)
     }
 
@@ -136,6 +140,9 @@ where
         let mut client = rsfbclient_native::DynLink(self.charset.clone()).to_client();
         if let Some(mode) = self.wire_crypt {
             client.wire_crypt(mode);
+        }
+        if self.local_engine_only {
+            client.local_engine_only();
         }
         Ok(client)
     }
@@ -251,6 +258,7 @@ impl<A, B> NativeConnectionBuilder<A, B> {
             lib_path: self.lib_path,
             page_size: self.page_size,
             wire_crypt: self.wire_crypt,
+            local_engine_only: self.local_engine_only,
         }
     }
 }
@@ -265,6 +273,7 @@ impl Default for NativeConnectionBuilder<LinkageNotConfigured, ConnTypeNotConfig
             lib_path: None,
             page_size: None,
             wire_crypt: None,
+            local_engine_only: false,
         };
 
         self_result.conn_conf.dialect = Dialect::D3;
@@ -304,6 +313,16 @@ impl<A> NativeConnectionBuilder<A, ConnRemote> {
     /// Password. Default: masterkey
     pub fn pass<S: Into<String>>(&mut self, pass: S) -> &mut Self {
         self.get_initialized_remote().pass = pass.into();
+        self
+    }
+}
+
+impl<A> NativeConnectionBuilder<A, ConnEmbedded> {
+    /// Require the local Firebird engine for this embedded attachment.
+    /// Requires Firebird 3+. Connection attempts fail if the embedded engine
+    /// is unavailable instead of falling back to loopback or another provider.
+    pub fn local_engine_only(&mut self) -> &mut Self {
+        self.local_engine_only = true;
         self
     }
 }
