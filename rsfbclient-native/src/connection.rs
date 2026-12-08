@@ -95,8 +95,8 @@ pub struct NativeFbClient<T: LinkageMarker> {
     charset: Charset,
     pub(crate) text_rows: bool,
     wire_crypt: Option<WireCrypt>,
-    #[cfg(all(target_os = "macos", feature = "dynamic_loading"))]
-    tcp_transport: Option<std::sync::Arc<crate::macos_transport::Transport>>,
+    #[cfg(feature = "dynamic_loading")]
+    tcp_transport: Option<std::sync::Arc<crate::tcp_transport::Transport>>,
 }
 
 impl<T: LinkageMarker> NativeFbClient<T> {
@@ -156,12 +156,20 @@ impl NativeFbClient<DynLink> {
 impl NativeFbClient<DynLoad> {
     /// Route this one remote attachment through a private local TCP endpoint so
     /// abort can wake fbclient's reader without closing the descriptor it polls.
-    #[cfg(target_os = "macos")]
     pub fn interruptible_tcp_port(&mut self, host: &str, port: u16) -> Result<u16, FbError> {
-        let transport = std::sync::Arc::new(crate::macos_transport::Transport::open(host, port)?);
+        let transport = std::sync::Arc::new(crate::tcp_transport::Transport::open(host, port)?);
         let local_port = transport.port();
         self.tcp_transport = Some(transport);
         Ok(local_port)
+    }
+
+    /// Return a callback that shuts down the optional private relay independently
+    /// of the state of the Firebird attachment handle.
+    pub fn relay_shutdown(&self) -> Option<Box<dyn FnOnce() -> Result<(), FbError> + Send>> {
+        let transport = self.tcp_transport.as_ref()?.clone();
+        Some(Box::new(move || {
+            transport.shutdown().map_err(FbError::from)
+        }))
     }
 
     /// # Safety
@@ -171,7 +179,6 @@ impl NativeFbClient<DynLoad> {
         handle: NativeDbHandle,
         kind: u16,
     ) -> Result<Box<dyn Fn() -> Result<(), FbError> + Send>, FbError> {
-        #[cfg(target_os = "macos")]
         if let Some(transport) = self
             .tcp_transport
             .as_ref()
@@ -263,7 +270,7 @@ impl DynLink {
             charset: self.0.clone(),
             text_rows: false,
             wire_crypt: None,
-            #[cfg(all(target_os = "macos", feature = "dynamic_loading"))]
+            #[cfg(feature = "dynamic_loading")]
             tcp_transport: None,
         };
         result
@@ -295,7 +302,7 @@ impl DynLoad {
             charset: self.charset.clone(),
             text_rows: false,
             wire_crypt: None,
-            #[cfg(all(target_os = "macos", feature = "dynamic_loading"))]
+            #[cfg(feature = "dynamic_loading")]
             tcp_transport: None,
         };
 
