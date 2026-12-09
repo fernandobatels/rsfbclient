@@ -54,6 +54,16 @@ pub trait FirebirdClientDbOps: Send {
         Err("This client does not expose attachment information".into())
     }
 
+    /// Bound every socket read and write of the attachment by `timeout`
+    /// (`None`: wait as long as it takes, the default). A read or write that
+    /// runs out fails with an I/O error and leaves the attachment unusable: it
+    /// is meant for asking whether an idle server is still there, and dropping
+    /// the attachment if not. Returns `false` when the client cannot do it
+    /// (the native client: fbclient owns its socket).
+    fn set_io_timeout(&mut self, _timeout: Option<std::time::Duration>) -> Result<bool, FbError> {
+        Ok(false)
+    }
+
     /// Drop the database
     fn drop_database(&mut self, db_handle: &mut Self::DbHandle) -> Result<(), FbError>;
 
