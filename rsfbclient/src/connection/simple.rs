@@ -381,6 +381,23 @@ impl SimpleConnection {
         }
     }
 
+    /// Bound every socket read and write of this connection. Returns `false`
+    /// when the client cannot (native connections).
+    /// See [`Connection::set_io_timeout`](crate::Connection::set_io_timeout).
+    pub fn set_io_timeout(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<bool, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.set_io_timeout(timeout),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.set_io_timeout(timeout),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.set_io_timeout(timeout),
+        }
+    }
+
     /// Prepare a statement without executing it and return its server classification.
     pub fn prepare_statement_type(
         &mut self,
