@@ -37,6 +37,13 @@ where
         self.data.stmt_type
     }
 
+    /// The access plan the server chose for this statement, without
+    /// executing it: the legacy `PLAN` line and, on Firebird 3+, the
+    /// explained tree. One info round trip.
+    pub fn plan(&mut self) -> Result<rsfbclient_core::StmtPlan, FbError> {
+        self.tr.conn.cli.statement_plan(&mut self.data.handle)
+    }
+
     /// Read input and output metadata without executing this statement.
     pub fn describe(&mut self) -> Result<rsfbclient_core::StatementDescription, FbError> {
         let (parameters, columns) = self
@@ -255,6 +262,11 @@ where
     /// Closes the statement cursor, if it was open
     pub fn close_cursor(&mut self, conn: &mut Connection<C>) -> Result<(), FbError> {
         conn.cli.free_statement(&mut self.handle, FreeStmtOp::Close)
+    }
+
+    /// The access plan the server chose for this statement.
+    pub fn plan(&mut self, conn: &mut Connection<C>) -> crate::PlanRead {
+        conn.cli.statement_plan(&mut self.handle)
     }
 
     /// Closes the statement
