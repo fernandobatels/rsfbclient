@@ -95,6 +95,7 @@ pub struct NativeFbClient<T: LinkageMarker> {
     charset: Charset,
     exact_zoned_timestamps: bool,
     pub(crate) text_rows: bool,
+    blob_fetch: rsfbclient_core::BlobFetchMode,
     wire_crypt: Option<WireCrypt>,
     #[cfg(feature = "dynamic_loading")]
     tcp_transport: Option<std::sync::Arc<crate::tcp_transport::Transport>>,
@@ -235,6 +236,7 @@ pub struct StmtHandleData {
     xsqlda: XSqlDa,
     /// Buffers for the output xsqlda
     col_buffers: Vec<ColumnBuffer>,
+    blob_fetch: rsfbclient_core::BlobFetchMode,
 }
 
 ///The common part of native client configuration (for both embedded/remote)
@@ -271,6 +273,7 @@ impl DynLink {
             charset: self.0.clone(),
             exact_zoned_timestamps: false,
             text_rows: false,
+            blob_fetch: rsfbclient_core::BlobFetchMode::Eager,
             wire_crypt: None,
             #[cfg(feature = "dynamic_loading")]
             tcp_transport: None,
@@ -304,6 +307,7 @@ impl DynLoad {
             charset: self.charset.clone(),
             exact_zoned_timestamps: false,
             text_rows: false,
+            blob_fetch: rsfbclient_core::BlobFetchMode::Eager,
             wire_crypt: None,
             #[cfg(feature = "dynamic_loading")]
             tcp_transport: None,
@@ -458,10 +462,37 @@ impl<T: LinkageMarker> FirebirdClientDbOps for NativeFbClient<T> {
     }
 }
 
+impl<T: LinkageMarker> rsfbclient_core::FirebirdClientBlobOps<NativeDbHandle, NativeTrHandle>
+    for NativeFbClient<T>
+{
+    fn set_fetch_mode(&mut self, mode: rsfbclient_core::BlobFetchMode) {
+        self.blob_fetch = mode;
+    }
+
+    fn stream(
+        &mut self,
+        db: &mut NativeDbHandle,
+        tr: &mut NativeTrHandle,
+        blob: rsfbclient_core::BlobReference,
+        options: rsfbclient_core::BlobReadOptions,
+        writer: &mut dyn std::io::Write,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<rsfbclient_core::BlobReadSummary, FbError> {
+        crate::column::stream_blob(db, tr, &self.ibase, blob, options, writer, cancelled)
+    }
+}
+
 impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
     type DbHandle = NativeDbHandle;
     type TrHandle = NativeTrHandle;
     type StmtHandle = StmtHandleData;
+
+    fn blob_ops(
+        &mut self,
+    ) -> Option<&mut dyn rsfbclient_core::FirebirdClientBlobOps<Self::DbHandle, Self::TrHandle>>
+    {
+        Some(self)
+    }
 
     fn read_array(
         &mut self,
@@ -828,6 +859,7 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
                 handle,
                 xsqlda,
                 col_buffers,
+                blob_fetch: rsfbclient_core::BlobFetchMode::Eager,
             },
         ))
     }
@@ -900,6 +932,7 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         stmt_handle: &mut Self::StmtHandle,
         params: Vec<SqlType>,
     ) -> Result<(), FbError> {
+        stmt_handle.blob_fetch = self.blob_fetch;
         let params = Params::new(
             db_handle,
             tr_handle,
@@ -1022,7 +1055,15 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         let cols = stmt_handle
             .col_buffers
             .iter()
-            .map(|cb| cb.to_column(db_handle, tr_handle, &self.ibase, &self.charset))
+            .map(|cb| {
+                cb.to_column(
+                    db_handle,
+                    tr_handle,
+                    &self.ibase,
+                    &self.charset,
+                    stmt_handle.blob_fetch,
+                )
+            })
             .collect::<Result<_, _>>()?;
 
         Ok(Some(cols))
@@ -1035,6 +1076,7 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         stmt_handle: &mut Self::StmtHandle,
         params: Vec<SqlType>,
     ) -> Result<Vec<Column>, FbError> {
+        stmt_handle.blob_fetch = self.blob_fetch;
         let params = Params::new(
             db_handle,
             tr_handle,
@@ -1069,7 +1111,15 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         let rcol = stmt_handle
             .col_buffers
             .iter()
-            .map(|cb| cb.to_column(db_handle, tr_handle, &self.ibase, &self.charset))
+            .map(|cb| {
+                cb.to_column(
+                    db_handle,
+                    tr_handle,
+                    &self.ibase,
+                    &self.charset,
+                    stmt_handle.blob_fetch,
+                )
+            })
             .collect::<Result<_, _>>()?;
 
         Ok(rcol)

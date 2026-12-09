@@ -199,6 +199,7 @@ impl ParamBuffer {
                 (bytes.len(), Text(bytes.into_boxed_slice()))
             }
 
+            SqlType::BlobRef(_) => return Err("Cannot bind a deferred BLOB locator".into()),
             SqlType::TextBlob(s) => {
                 var.sqlscale = 4; // UTF8.
                 let bytes = binary_to_blob(s.as_bytes(), db, tr, ibase)?;

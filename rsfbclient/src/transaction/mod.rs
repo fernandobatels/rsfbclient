@@ -262,6 +262,8 @@ impl<C: FirebirdClient> Execute for Transaction<'_, C> {
 pub struct TransactionData<C: FirebirdClient> {
     pub(crate) handle: C::TrHandle,
     pub(crate) configuration: TransactionConfiguration,
+    pub(crate) blob_scope: rsfbclient_core::BlobScope,
+    pub(crate) has_deferred_blobs: bool,
 }
 
 impl<C: FirebirdClient> TransactionData<C>
@@ -284,6 +286,8 @@ where
         Ok(Self {
             handle,
             configuration: confs,
+            blob_scope: rsfbclient_core::BlobScope::default(),
+            has_deferred_blobs: false,
         })
     }
 
@@ -302,13 +306,17 @@ where
     /// Commit the current transaction changes, but allowing to reuse the transaction
     pub fn commit_retaining(&mut self, conn: &mut Connection<C>) -> Result<(), FbError> {
         conn.cli
-            .transaction_operation(&mut self.handle, TrOp::CommitRetaining)
+            .transaction_operation(&mut self.handle, TrOp::CommitRetaining)?;
+        self.blob_scope = rsfbclient_core::BlobScope::default();
+        Ok(())
     }
 
     /// Rollback the current transaction changes, but allowing to reuse the transaction
     pub fn rollback_retaining(&mut self, conn: &mut Connection<C>) -> Result<(), FbError> {
         conn.cli
-            .transaction_operation(&mut self.handle, TrOp::RollbackRetaining)
+            .transaction_operation(&mut self.handle, TrOp::RollbackRetaining)?;
+        self.blob_scope = rsfbclient_core::BlobScope::default();
+        Ok(())
     }
 
     /// Rollback the transaction, invalidating it

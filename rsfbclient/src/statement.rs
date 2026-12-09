@@ -214,12 +214,14 @@ where
     where
         T: IntoParams,
     {
-        conn.cli.execute2(
+        let mut columns = conn.cli.execute2(
             &mut conn.handle,
             &mut tr.handle,
             &mut self.handle,
             self.named_params.convert(params)?,
-        )
+        )?;
+        bind_blob_scopes(&mut columns, tr.blob_scope);
+        Ok(columns)
     }
 
     /// Open the current statement's result cursor.
@@ -248,8 +250,13 @@ where
         conn: &mut Connection<C>,
         tr: &mut TransactionData<C>,
     ) -> Result<Option<Vec<Column>>, FbError> {
-        conn.cli
-            .fetch(&mut conn.handle, &mut tr.handle, &mut self.handle)
+        let mut row = conn
+            .cli
+            .fetch(&mut conn.handle, &mut tr.handle, &mut self.handle)?;
+        if let Some(columns) = &mut row {
+            bind_blob_scopes(columns, tr.blob_scope);
+        }
+        Ok(row)
     }
 
     /// Closes the statement cursor, if it was open
@@ -260,6 +267,14 @@ where
     /// Closes the statement
     pub fn close(&mut self, conn: &mut Connection<C>) -> Result<(), FbError> {
         conn.cli.free_statement(&mut self.handle, FreeStmtOp::Drop)
+    }
+}
+
+fn bind_blob_scopes(columns: &mut [Column], scope: rsfbclient_core::BlobScope) {
+    for column in columns {
+        if let rsfbclient_core::SqlType::BlobRef(blob) = &mut column.value {
+            *blob = blob.in_scope(scope);
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 //! implementations of the firebird client
 
 mod array;
+mod blob;
 pub mod charset;
 mod connection;
 mod database_info;
@@ -16,6 +17,7 @@ mod statement_info;
 mod transaction;
 
 pub use array::*;
+pub use blob::*;
 pub use charset::Charset;
 pub use connection::*;
 pub use database_info::*;
@@ -55,6 +57,9 @@ pub enum SqlType {
     ZonedTimestamp(ZonedTimestamp),
 
     Binary(Vec<u8>),
+
+    /// Deferred BLOB selected in an explicitly configured transaction.
+    BlobRef(BlobReference),
 
     /// Bytes in a fixed or varying character string with charset OCTETS.
     /// This is distinct from a binary BLOB.

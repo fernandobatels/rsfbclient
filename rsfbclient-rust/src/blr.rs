@@ -65,6 +65,7 @@ pub fn params_to_blr(
 
     for p in params {
         match p {
+            SqlType::BlobRef(_) => return Err("Cannot bind a deferred BLOB locator".into()),
             SqlType::Array(id) => {
                 blr.put_slice(&[consts::blr::QUAD, 0]);
                 values.put_u64(id.as_u64());
