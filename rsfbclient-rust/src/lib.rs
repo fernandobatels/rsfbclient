@@ -2,6 +2,7 @@
 
 mod arc4;
 mod blr;
+mod chacha;
 mod client;
 mod consts;
 mod events;
