@@ -75,6 +75,69 @@ mk_tests_default! {
     }
 
     #[test]
+    fn invalid_text_keeps_the_connection_usable() -> Result<(), FbError> {
+        // A column in CHARACTER SET NONE holding bytes that are not valid
+        // UTF-8 must fail the query, but not the connection: the rest of the
+        // row and of the fetched batch still have to be read off the wire.
+        let mut conn = cbuilder().connect()?; // utf8
+        let table_num = super::TABLE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let table = format!("icharsets{}", table_num);
+
+        conn.execute(
+            &format!("RECREATE TABLE {} (id integer, a Varchar(30) CHARACTER SET none, b integer)", table),
+            (),
+        )?;
+        conn.execute(
+            &format!(
+                "execute block as declare i integer = 0; begin \
+                 while (i < 500) do begin \
+                 insert into {} (id, a, b) values (:i, 'ok', :i); \
+                 i = i + 1; end end",
+                table
+            ),
+            (),
+        )?;
+        conn.execute(
+            &format!(
+                "update {} set a = cast(x'F1616E64FA' as varchar(30) character set none) where id = 3",
+                table
+            ),
+            (),
+        )?;
+
+        // Error in a blob-free batch, in the middle of the rows.
+        let rows: Result<Vec<(i32, String, i32)>, FbError> =
+            conn.query(&format!("select id, a, b from {} order by id", table), ());
+        let err = rows.expect_err("invalid UTF-8 must be reported");
+        assert!(err.to_string().contains("invalid UTF-8"), "{}", err);
+
+        let (count,): (i64,) = conn
+            .query_first(&format!("select count(*) from {}", table), ())?
+            .unwrap();
+        assert_eq!(500, count);
+
+        // Same with a blob column, which reads the batch before the blobs.
+        let rows: Result<Vec<(i32, String, String)>, FbError> = conn.query(
+            &format!("select id, a, cast('x' as blob sub_type text) from {} order by id", table),
+            (),
+        );
+        assert!(rows.is_err());
+
+        // And with a singleton result (execute returning values).
+        let single: Result<(String,), FbError> = conn.execute_returnable(
+            "execute block returns (a varchar(10) character set none) as begin \
+             a = cast(x'F1616E64FA' as varchar(10) character set none); suspend; end",
+            (),
+        );
+        assert!(single.is_err());
+
+        let (one,): (i32,) = conn.query_first("select 1 from rdb$database", ())?.unwrap();
+        assert_eq!(1, one);
+
+        Ok(())
+    }
+
+    #[test]
     fn stmt_charset() -> Result<(), FbError> {
         use crate::charset::ISO_8859_1;
 
