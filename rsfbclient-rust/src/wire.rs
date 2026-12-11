@@ -975,6 +975,50 @@ pub fn parse_fetch_response(
     )?))
 }
 
+/// [`parse_fetch_response`] that consumes the whole row even when a text column
+/// cannot be decoded, returning the decode error beside it (see
+/// [`parse_sql_response_checked`]).
+pub fn parse_fetch_response_checked(
+    resp: &mut Bytes,
+    xsqlda: &[XSqlVar],
+    version: ProtocolVersion,
+    charset: &Charset,
+    inline: &[InlineBlob],
+) -> Result<Option<(Vec<ParsedColumn>, Option<FbError>)>, FbError> {
+    const END_OF_STREAM: u32 = 100;
+
+    let status = resp.get_u32()?;
+
+    if status == END_OF_STREAM {
+        return Ok(None);
+    }
+
+    Ok(Some(parse_sql_response_checked(
+        resp, xsqlda, version, charset, inline,
+    )?))
+}
+
+/// [`parse_fetch_response_columns`] that consumes the whole row even when a
+/// text column cannot be decoded (see [`parse_sql_response_checked`]).
+pub fn parse_fetch_response_columns_checked(
+    resp: &mut Bytes,
+    xsqlda: &[XSqlVar],
+    version: ProtocolVersion,
+    charset: &Charset,
+) -> Result<Option<(Vec<Column>, Option<FbError>)>, FbError> {
+    const END_OF_STREAM: u32 = 100;
+
+    let status = resp.get_u32()?;
+
+    if status == END_OF_STREAM {
+        return Ok(None);
+    }
+
+    Ok(Some(parse_sql_response_columns_checked(
+        resp, xsqlda, version, charset,
+    )?))
+}
+
 /// Like [`parse_fetch_response`] but decodes straight into `Vec<Column>`. Only
 /// valid when the statement has no blob columns (caller checks `has_blob`).
 pub fn parse_fetch_response_columns(
@@ -1009,18 +1053,38 @@ pub fn parse_sql_response(
     charset: &Charset,
     inline: &[InlineBlob],
 ) -> Result<Vec<ParsedColumn>, FbError> {
+    let (data, decode_error) = parse_sql_response_checked(resp, xsqlda, version, charset, inline)?;
+    match decode_error {
+        Some(error) => Err(error),
+        None => Ok(data),
+    }
+}
+
+/// Like [`parse_sql_response`], but a column whose text cannot be decoded in
+/// the connection charset does not stop the parse: the whole row is consumed
+/// from `resp` and the first decode error is returned beside it. The outer
+/// `Err` means the response itself is malformed or incomplete.
+///
+/// Stopping in the middle of a row would leave the rest of the row (and any
+/// later response of the same batch) in the read buffer, where the next
+/// operation would read it as its op code and fail with "Connection rejected".
+pub fn parse_sql_response_checked(
+    resp: &mut Bytes,
+    xsqlda: &[XSqlVar],
+    version: ProtocolVersion,
+    charset: &Charset,
+    inline: &[InlineBlob],
+) -> Result<(Vec<ParsedColumn>, Option<FbError>), FbError> {
     let mut data = Vec::with_capacity(xsqlda.len());
-    decode_row(
-        resp,
-        xsqlda,
-        version,
-        &mut ParsedColumnSink {
-            charset,
-            inline,
-            out: &mut data,
-        },
-    )?;
-    Ok(data)
+    let mut sink = ParsedColumnSink {
+        charset,
+        inline,
+        out: &mut data,
+        decode_error: None,
+    };
+    decode_row(resp, xsqlda, version, &mut sink)?;
+    let decode_error = sink.decode_error.take();
+    Ok((data, decode_error))
 }
 
 /// Like [`parse_sql_response`] but decodes straight into `Vec<Column>`, skipping
@@ -1033,17 +1097,30 @@ pub fn parse_sql_response_columns(
     version: ProtocolVersion,
     charset: &Charset,
 ) -> Result<Vec<Column>, FbError> {
+    let (cols, decode_error) = parse_sql_response_columns_checked(resp, xsqlda, version, charset)?;
+    match decode_error {
+        Some(error) => Err(error),
+        None => Ok(cols),
+    }
+}
+
+/// [`parse_sql_response_columns`] with the decode error returned beside the
+/// fully consumed row, as in [`parse_sql_response_checked`].
+pub fn parse_sql_response_columns_checked(
+    resp: &mut Bytes,
+    xsqlda: &[XSqlVar],
+    version: ProtocolVersion,
+    charset: &Charset,
+) -> Result<(Vec<Column>, Option<FbError>), FbError> {
     let mut cols = Vec::with_capacity(xsqlda.len());
-    decode_row(
-        resp,
-        xsqlda,
-        version,
-        &mut ColumnSink {
-            charset,
-            out: &mut cols,
-        },
-    )?;
-    Ok(cols)
+    let mut sink = ColumnSink {
+        charset,
+        out: &mut cols,
+        decode_error: None,
+    };
+    decode_row(resp, xsqlda, version, &mut sink)?;
+    let decode_error = sink.decode_error.take();
+    Ok((cols, decode_error))
 }
 
 /// Like [`parse_fetch_response`] but decodes into `out` as [`RawValue`], with no
@@ -1123,9 +1200,24 @@ trait RowSink {
     fn blob(&mut self, var: &XSqlVar, sqltype: u32, id: BlobId) -> Result<(), FbError>;
 }
 
+/// Decodes text in the connection charset. On failure the column becomes
+/// `Null` and the first error is kept in `decode_error`, so the caller can keep
+/// reading the row and report the error once the wire is back in sync.
+fn decode_text(charset: &Charset, data: &[u8], decode_error: &mut Option<FbError>) -> SqlType {
+    match charset.decode(data) {
+        Ok(text) => SqlType::Text(text),
+        Err(error) => {
+            decode_error.get_or_insert(error);
+            SqlType::Null
+        }
+    }
+}
+
 /// Sink that collects [`ParsedColumn`], leaving blobs to be resolved later.
 struct ParsedColumnSink<'a> {
     charset: &'a Charset,
+    /// First text column that failed to decode; the row is still consumed.
+    decode_error: Option<FbError>,
     /// Blobs inlined by the server for this row (protocol 19+)
     inline: &'a [InlineBlob],
     out: &'a mut Vec<ParsedColumn>,
@@ -1154,7 +1246,7 @@ impl RowSink for ParsedColumnSink<'_> {
         let value = if var.sqlsubtype as u16 == OCTETS_CHARSET_ID {
             SqlType::Octets(data.to_vec())
         } else {
-            SqlType::Text(self.charset.decode(&data[..])?)
+            decode_text(self.charset, &data[..], &mut self.decode_error)
         };
         self.push(var, sqltype, value);
         Ok(())
@@ -1226,7 +1318,7 @@ impl RowSink for ParsedColumnSink<'_> {
             let value = if binary {
                 SqlType::Binary(inlined.data.to_vec())
             } else {
-                SqlType::Text(self.charset.decode(&inlined.data[..])?)
+                decode_text(self.charset, &inlined.data[..], &mut self.decode_error)
             };
             self.push(var, sqltype, value);
             return Ok(());
@@ -1244,6 +1336,8 @@ impl RowSink for ParsedColumnSink<'_> {
 /// Sink that builds [`Column`] directly, for statements with no blob columns.
 struct ColumnSink<'a> {
     charset: &'a Charset,
+    /// First text column that failed to decode; the row is still consumed.
+    decode_error: Option<FbError>,
     out: &'a mut Vec<Column>,
 }
 
@@ -1270,7 +1364,7 @@ impl RowSink for ColumnSink<'_> {
         let value = if var.sqlsubtype as u16 == OCTETS_CHARSET_ID {
             SqlType::Octets(data.to_vec())
         } else {
-            SqlType::Text(self.charset.decode(&data[..])?)
+            decode_text(self.charset, &data[..], &mut self.decode_error)
         };
         self.push(var, sqltype, value);
         Ok(())
