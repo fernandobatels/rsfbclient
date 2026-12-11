@@ -361,6 +361,18 @@ impl<C: FirebirdClient> Connection<C> {
         self.with_transaction(|tr| tr.prepare(sql, named_params)?.describe())
     }
 
+    /// Prepare a statement and read the access plan the server chose for it,
+    /// without executing it. See [`rsfbclient_core::StmtPlan`].
+    ///
+    /// Set `named_params` to parse named parameters as in [`Transaction::prepare`].
+    pub fn statement_plan(
+        &mut self,
+        sql: &str,
+        named_params: bool,
+    ) -> Result<rsfbclient_core::StmtPlan, FbError> {
+        self.with_transaction(|tr| tr.prepare(sql, named_params)?.plan())
+    }
+
     /// Release cached prepared statements while retaining the attachment and
     /// transaction. Future executions reuse the configured cache capacity.
     /// Explicitly prepared statements and paused cursors are unaffected.
