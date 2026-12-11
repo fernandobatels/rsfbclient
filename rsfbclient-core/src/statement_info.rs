@@ -40,6 +40,51 @@ pub struct ColumnDesc {
     pub nullable: bool,
 }
 
+/// Which access plan the server reports for a prepared statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanFormat {
+    /// The one-line `PLAN (...)` text, as `SET PLAN` shows it in isql.
+    Brief,
+    /// The explained, multi-line plan (`SET EXPLAIN` in isql). Firebird 3+.
+    Detailed,
+}
+
+/// Reads the access plan of a prepared statement through `info`, which sends
+/// one `isc_dsql_sql_info` request and returns the raw answer.
+///
+/// `None` when the statement has no plan (DDL, `SET` statements, ...).
+#[doc(hidden)]
+pub fn read_statement_plan(
+    charset: &Charset,
+    format: PlanFormat,
+    info: impl FnOnce(&[u8]) -> Result<Vec<u8>, FbError>,
+) -> Result<Option<String>, FbError> {
+    let item = match format {
+        PlanFormat::Brief => ibase::isc_info_sql_get_plan,
+        PlanFormat::Detailed => ibase::isc_info_sql_explain_plan,
+    } as u8;
+    let buffer = info(&[item, ibase::isc_info_end as u8])?;
+    match buffer.first().map(|&b| b as u32) {
+        Some(found) if found == item as u32 => {}
+        Some(ibase::isc_info_truncated) => {
+            return Err("The statement plan does not fit in the info buffer".into())
+        }
+        _ => return Ok(None),
+    }
+    let len = buffer
+        .get(1..3)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)
+        .ok_or_else(invalid_info)?;
+    let data = buffer.get(3..3 + len).ok_or_else(invalid_info)?;
+    // The plan names relations and indexes in the metadata charset; keep it
+    // readable even when a name does not decode.
+    let text = charset
+        .decode(data)
+        .unwrap_or_else(|_| String::from_utf8_lossy(data).into_owned());
+    let text = text.trim_start_matches(['\r', '\n']).trim_end().to_string();
+    Ok(if text.is_empty() { None } else { Some(text) })
+}
+
 /// Metadata for a prepared statement. No cursor needs to be opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementDescription {

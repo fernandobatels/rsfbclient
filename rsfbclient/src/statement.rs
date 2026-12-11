@@ -51,6 +51,15 @@ where
         })
     }
 
+    /// The access plan the server chose for this prepared statement, without
+    /// executing it. `None` for statements that have no plan, such as DDL.
+    pub fn plan(&mut self, format: rsfbclient_core::PlanFormat) -> Result<Option<String>, FbError> {
+        self.tr
+            .conn
+            .cli
+            .statement_plan(&mut self.data.handle, format)
+    }
+
     /// Execute the current statement, returning a
     /// count of affected rows upon success
     ///

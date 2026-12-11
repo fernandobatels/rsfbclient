@@ -361,6 +361,17 @@ impl<C: FirebirdClient> Connection<C> {
         self.with_transaction(|tr| tr.prepare(sql, named_params)?.describe())
     }
 
+    /// Prepare a statement and return its access plan, without executing it.
+    ///
+    /// `None` for statements that have no plan, such as DDL.
+    pub fn statement_plan(
+        &mut self,
+        sql: &str,
+        format: rsfbclient_core::PlanFormat,
+    ) -> Result<Option<String>, FbError> {
+        self.with_transaction(|tr| tr.prepare(sql, false)?.plan(format))
+    }
+
     /// Release cached prepared statements while retaining the attachment and
     /// transaction. Future executions reuse the configured cache capacity.
     /// Explicitly prepared statements and paused cursors are unaffected.

@@ -134,4 +134,5 @@ mod cancellation;
 mod extended_scalars;
 mod prepare_timing;
 mod statement_description;
+mod statement_plan;
 mod text_blob;
