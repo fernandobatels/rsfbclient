@@ -874,6 +874,31 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         })
     }
 
+    fn statement_plan(
+        &mut self,
+        statement: &mut Self::StmtHandle,
+        format: rsfbclient_core::PlanFormat,
+    ) -> Result<Option<String>, FbError> {
+        let charset = self.charset.clone();
+        rsfbclient_core::read_statement_plan(&charset, format, |request| {
+            let mut buffer = vec![0u8; i16::MAX as usize];
+            if unsafe {
+                self.ibase.isc_dsql_sql_info()(
+                    &mut self.status[0],
+                    &mut statement.handle,
+                    request.len() as i16,
+                    request.as_ptr().cast(),
+                    buffer.len() as i16,
+                    buffer.as_mut_ptr().cast(),
+                )
+            } != 0
+            {
+                return Err(self.status.as_error(&self.ibase));
+            }
+            Ok(buffer)
+        })
+    }
+
     fn free_statement(
         &mut self,
         stmt_handle: &mut Self::StmtHandle,

@@ -195,8 +195,8 @@ pub use crate::{
 };
 pub use rsfbclient_core::{
     Column, ColumnDesc, ColumnToVal, Dialect, ExternalPsqlContext, FbError, FromRow, IntoParam,
-    IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics, SqlType, StatementDescription,
-    StmtType, ZonedTimestamp,
+    IntoParams, ParameterDesc, ParamsType, PlanFormat, Row, SqlDiagnostics, SqlType,
+    StatementDescription, StmtType, ZonedTimestamp,
 };
 
 pub use rsfbclient_core::DatabaseIdentity;

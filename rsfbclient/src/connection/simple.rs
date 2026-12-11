@@ -431,6 +431,24 @@ impl SimpleConnection {
         }
     }
 
+    /// Prepare a statement and return its access plan, without executing it.
+    ///
+    /// `None` for statements that have no plan, such as DDL.
+    pub fn statement_plan(
+        &mut self,
+        sql: &str,
+        format: rsfbclient_core::PlanFormat,
+    ) -> Result<Option<String>, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.statement_plan(sql, format),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.statement_plan(sql, format),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.statement_plan(sql, format),
+        }
+    }
+
     /// Begins a new transaction, and instructs all the `query` and `execute` methods
     /// performed in the [`SimpleConnection`] type to not automatically commit and rollback
     /// until [`commit`][`SimpleConnection::commit`] or [`rollback`][`SimpleConnection::rollback`] are called
