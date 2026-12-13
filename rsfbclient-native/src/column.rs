@@ -309,7 +309,7 @@ impl ColumnBuffer {
 
             Float(f) => SqlType::Floating(**f),
 
-            Timestamp(ts) => SqlType::Timestamp(rsfbclient_core::date_time::decode_timestamp(**ts)),
+            Timestamp(ts) => SqlType::Timestamp((**ts).into()),
             ZonedTimestamp(ts) => SqlType::ZonedTimestamp(**ts),
 
             BlobText(b) | BlobBinary(b) if blob_fetch == BlobFetchMode::Deferred => {

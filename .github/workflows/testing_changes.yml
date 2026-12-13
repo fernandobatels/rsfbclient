@@ -124,13 +124,13 @@ jobs:
           - firebird: v5
             image: "5.0"
           - build: linking
-            features: linking
+            features: linking chrono jiff
             features_diesel: linking
           - build: dynamic_loading
-            features: dynamic_loading
+            features: dynamic_loading chrono jiff
             features_diesel: dynamic_loading
           - build: pure_rust
-            features: pure_rust
+            features: pure_rust chrono jiff
             features_diesel: pure_rust
     runs-on: "${{ matrix.os }}"
     steps:
@@ -380,9 +380,9 @@ jobs:
         build: [linking, dynamic_loading]
         include:
           - build: linking
-            features: linking embedded_tests
+            features: linking embedded_tests chrono jiff
           - build: dynamic_loading
-            features: dynamic_loading embedded_tests
+            features: dynamic_loading embedded_tests chrono jiff
     steps:
       - name: Checkout sources
         uses: actions/checkout@v2

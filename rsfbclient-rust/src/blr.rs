@@ -144,9 +144,8 @@ pub fn params_to_blr(
             SqlType::Timestamp(dt) => {
                 blr.put_u8(consts::blr::TIMESTAMP);
 
-                let ts = rsfbclient_core::date_time::encode_timestamp(*dt);
-                values.put_i32(ts.timestamp_date);
-                values.put_u32(ts.timestamp_time);
+                values.put_i32(dt.date);
+                values.put_u32(dt.time);
             }
 
             SqlType::ZonedTimestamp(ts) => {

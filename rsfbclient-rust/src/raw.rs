@@ -10,7 +10,6 @@
 //! callers fall back to the `Column` API when the statement has blobs.
 
 use bytes::Bytes;
-use chrono::NaiveDateTime;
 
 /// A single column value, borrowed from the wire buffer where possible.
 #[derive(Debug, Clone)]
@@ -22,7 +21,7 @@ pub enum RawValue {
     /// An exact scaled numeric value.
     Decimal(rsfbclient_core::FixedDecimal),
     Boolean(bool),
-    Timestamp(NaiveDateTime),
+    Timestamp(rsfbclient_core::FbTimestamp),
     ZonedTimestamp(rsfbclient_core::ZonedTimestamp),
     /// Raw column bytes straight from the wire buffer, in the connection charset
     /// (UTF-8 for a UTF8 connection). A refcounted slice: cloning is O(1) and

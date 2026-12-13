@@ -19,7 +19,7 @@ a structure that is natural to use from Rust:
   methods (`close`, `commit`, `rollback`) or `Drop`, never by remembering to
   call a matching free function.
 * **Rust types in, Rust types out.** Parameters and results use Rust types
-  (`Row`, `SqlType`, chrono values, `String`, `Vec<u8>`), not wire buffers or
+  (`Row`, `SqlType`, date/time values, `String`, `Vec<u8>`), not wire buffers or
   descriptor structs. Encoding, charsets and BLR are handled internally.
 * **Errors as `Result`.** Failures come back as `FbError`, with the server
   diagnostics preserved, instead of status vectors the caller must inspect.
