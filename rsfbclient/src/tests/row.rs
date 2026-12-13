@@ -6,7 +6,6 @@
 
 mk_tests_default! {
     use crate::{prelude::*, FbError, Row, EngineVersion, SystemInfos};
-    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
     use rsfbclient_core::ColumnToVal;
     use std::str;
     use rand::{distributions::Standard, Rng};
@@ -385,7 +384,10 @@ mk_tests_default! {
     }
 
     #[test]
+    #[cfg(feature = "chrono")]
     fn dates() -> Result<(), FbError> {
+        use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+
         let mut conn = cbuilder().connect()?;
 
         let (a, b, c): (NaiveDate, NaiveDateTime, NaiveTime) = conn
@@ -394,9 +396,50 @@ mk_tests_default! {
                     (),
                 )?
                 .unwrap();
-        assert_eq!(NaiveDate::from_ymd(2010, 10, 10), a);
-        assert_eq!(NaiveDate::from_ymd(2010, 10, 10).and_hms(10, 10, 10), b);
-        assert_eq!(NaiveTime::from_hms(10, 10, 10), c);
+        let day = NaiveDate::from_ymd_opt(2010, 10, 10).unwrap();
+        assert_eq!(day, a);
+        assert_eq!(day.and_hms_opt(10, 10, 10).unwrap(), b);
+        assert_eq!(NaiveTime::from_hms_opt(10, 10, 10).unwrap(), c);
+
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "jiff")]
+    fn dates_jiff() -> Result<(), FbError> {
+        use jiff::civil::{date, time, Date, DateTime, Time};
+
+        let mut conn = cbuilder().connect()?;
+
+        let (a, b, c): (Date, DateTime, Time) = conn
+                .query_first(
+                    "select cast('2010-10-10' as date), cast('2010-10-10 10:10:10.1234' as TIMESTAMP), cast('10:10:10' as TIME) from rdb$database",
+                    (),
+                )?
+                .unwrap();
+        assert_eq!(date(2010, 10, 10), a);
+        assert_eq!(date(2010, 10, 10).at(10, 10, 10, 123_400_000), b);
+        assert_eq!(time(10, 10, 10, 0), c);
+
+        Ok(())
+    }
+
+    #[test]
+    fn dates_fb_timestamp() -> Result<(), FbError> {
+        use crate::FbTimestamp;
+
+        let mut conn = cbuilder().connect()?;
+
+        let (a, b, c): (FbTimestamp, FbTimestamp, FbTimestamp) = conn
+                .query_first(
+                    "select cast('2010-10-10' as date), cast('2010-10-10 10:10:10.1234' as TIMESTAMP), cast('10:10:10' as TIME) from rdb$database",
+                    (),
+                )?
+                .unwrap();
+        assert_eq!(a.date_parts(), (2010, 10, 10));
+        assert_eq!(b, FbTimestamp::from_parts(2010, 10, 10, 10, 10, 10, 1_234).unwrap());
+        assert_eq!(b.to_string(), "2010-10-10 10:10:10.123400");
+        assert_eq!(c.time_parts(), (10, 10, 10, 0));
 
         Ok(())
     }
@@ -723,7 +766,7 @@ mod raw_stream {
             RawValue::Boolean(b) => b.to_string(),
             RawValue::Timestamp(ts) => ts.to_string(),
             RawValue::ZonedTime(time) => time.utc_time.to_string(),
-            RawValue::ZonedTimestamp(ts) => ts.utc()?.to_string(),
+            RawValue::ZonedTimestamp(ts) => ts.utc_timestamp().to_string(),
         })
     }
 

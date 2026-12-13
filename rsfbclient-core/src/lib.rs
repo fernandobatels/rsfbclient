@@ -31,7 +31,7 @@ pub use row::*;
 pub use statement_info::*;
 pub use transaction::*;
 
-pub use date_time::{ZonedTime, ZonedTimestamp};
+pub use date_time::{FbTimestamp, ZonedTime, ZonedTimestamp};
 pub use decimal::FixedDecimal;
 
 #[derive(Debug, Clone)]
@@ -55,7 +55,11 @@ pub enum SqlType {
     /// Fixed-point NUMERIC/DECIMAL without a floating-point conversion.
     Decimal(FixedDecimal),
 
-    Timestamp(chrono::NaiveDateTime),
+    /// `DATE`, `TIME` and `TIMESTAMP` values, in Firebird's own encoding.
+    ///
+    /// Convert with the `chrono` (default) or `jiff` features, or through
+    /// the [`FbTimestamp`] accessors.
+    Timestamp(FbTimestamp),
 
     /// A lossless result for an opt-in zoned timestamp or a zoned bind parameter.
     ZonedTimestamp(ZonedTimestamp),

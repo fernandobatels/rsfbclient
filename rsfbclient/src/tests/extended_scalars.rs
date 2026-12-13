@@ -34,10 +34,9 @@ mk_tests_default! {
         assert_eq!(early.zone_id, late.zone_id);
         assert_eq!((early.offset_minutes, late.offset_minutes), (120, 60));
         assert!(null.is_none());
-        let expected = chrono::NaiveDate::from_ymd_opt(2024, 10, 27).unwrap()
-            .and_hms_micro_opt(0, 30, 0, 123_400).unwrap();
-        assert_eq!(early.utc()?, expected);
-        assert_eq!(late.utc()? - early.utc()?, chrono::Duration::hours(1));
+        let at = |hour| crate::FbTimestamp::from_parts(2024, 10, 27, hour, 30, 0, 1_234).unwrap();
+        assert_eq!(early.utc_timestamp(), at(0));
+        assert_eq!(late.utc_timestamp(), at(1));
 
         let bind = "SELECT CAST(? AS TIMESTAMP WITH TIME ZONE) FROM RDB$DATABASE";
         for value in [early, late] {
