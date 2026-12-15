@@ -29,7 +29,7 @@ pub use row::*;
 pub use statement_info::*;
 pub use transaction::*;
 
-pub use date_time::ZonedTimestamp;
+pub use date_time::{ZonedTime, ZonedTimestamp};
 pub use decimal::FixedDecimal;
 
 #[derive(Debug, Clone)]
@@ -57,6 +57,8 @@ pub enum SqlType {
 
     /// A lossless result for an opt-in zoned timestamp or a zoned bind parameter.
     ZonedTimestamp(ZonedTimestamp),
+    /// A lossless TIME WITH TIME ZONE value.
+    ZonedTime(ZonedTime),
 
     Binary(Vec<u8>),
 

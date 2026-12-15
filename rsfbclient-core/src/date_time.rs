@@ -5,6 +5,16 @@ use crate::{
     ibase, Column, ColumnToVal, FbError, IntoParam, SqlType,
 };
 
+/// Firebird 4+ TIME WITH TIME ZONE, including the server-resolved offset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct ZonedTime {
+    /// UTC ticks in units of 100 microseconds since midnight.
+    pub utc_time: u32,
+    pub zone_id: u16,
+    pub offset_minutes: i16,
+}
+
 /// Firebird's extended zoned timestamp. Its fields preserve both the instant
 /// and the server's zone identifier, including the offset during a DST fold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

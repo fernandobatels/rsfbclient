@@ -1117,6 +1117,11 @@ trait RowSink {
         ts: ibase::ISC_TIMESTAMP,
     ) -> Result<(), FbError>;
 
+    fn zoned_time(
+        &mut self,
+        var: &XSqlVar,
+        time: rsfbclient_core::ZonedTime,
+    ) -> Result<(), FbError>;
     fn zoned_timestamp(
         &mut self,
         var: &XSqlVar,
@@ -1204,6 +1209,14 @@ impl RowSink for ParsedColumnSink<'_> {
         Ok(())
     }
 
+    fn zoned_time(
+        &mut self,
+        var: &XSqlVar,
+        time: rsfbclient_core::ZonedTime,
+    ) -> Result<(), FbError> {
+        self.push(var, ibase::SQL_TIME_TZ, SqlType::ZonedTime(time));
+        Ok(())
+    }
     fn zoned_timestamp(
         &mut self,
         var: &XSqlVar,
@@ -1322,6 +1335,14 @@ impl RowSink for ColumnSink<'_> {
         Ok(())
     }
 
+    fn zoned_time(
+        &mut self,
+        var: &XSqlVar,
+        time: rsfbclient_core::ZonedTime,
+    ) -> Result<(), FbError> {
+        self.push(var, ibase::SQL_TIME_TZ, SqlType::ZonedTime(time));
+        Ok(())
+    }
     fn zoned_timestamp(
         &mut self,
         var: &XSqlVar,
@@ -1409,6 +1430,14 @@ impl RowSink for RawSink<'_> {
         Ok(())
     }
 
+    fn zoned_time(
+        &mut self,
+        _var: &XSqlVar,
+        time: rsfbclient_core::ZonedTime,
+    ) -> Result<(), FbError> {
+        self.out.push(RawValue::ZonedTime(time));
+        Ok(())
+    }
     fn zoned_timestamp(
         &mut self,
         _var: &XSqlVar,
@@ -1547,6 +1576,22 @@ fn decode_row<S: RowSink>(
                 }
             }
 
+            ibase::SQL_TIME_TZ_EX => {
+                let time = rsfbclient_core::ZonedTime {
+                    utc_time: resp.get_u32()?,
+                    // The server encodes Firebird's unsigned zone ID as XDR short.
+                    zone_id: i16::try_from(resp.get_i32()?)
+                        .map_err(|_| "Invalid Firebird time zone ID")?
+                        as u16,
+                    offset_minutes: i16::try_from(resp.get_i32()?)
+                        .map_err(|_| "Invalid Firebird time zone offset")?,
+                };
+                if read_null(resp, col_index)? {
+                    sink.null(var, sqltype)?;
+                } else {
+                    sink.zoned_time(var, time)?;
+                }
+            }
             ibase::SQL_TIMESTAMP_TZ_EX => {
                 let timestamp = rsfbclient_core::ZonedTimestamp {
                     utc_date: resp.get_i32()?,
