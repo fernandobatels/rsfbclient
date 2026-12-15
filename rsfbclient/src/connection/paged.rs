@@ -26,6 +26,11 @@ impl<'a> PagedQuery<'a> {
         &self.state.as_ref().unwrap().columns
     }
 
+    /// Describe the active SELECT without preparing it again or fetching rows.
+    pub fn output_columns(&mut self) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
+        self.connection.page_columns(self.state.as_ref().unwrap())
+    }
+
     /// Fetch up to `limit` rows without re-executing the SELECT.
     ///
     /// The flag indicates that another call can return a row or a pending error.
@@ -83,6 +88,10 @@ pub struct PausedPagedQuery {
 
 pub(super) trait PageConnection: Send {
     fn start_page(&mut self, sql: &str, params: Vec<SqlType>) -> Result<PausedPagedQuery, FbError>;
+    fn page_columns(
+        &mut self,
+        cursor: &PausedPagedQuery,
+    ) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError>;
     fn fetch_page(
         &mut self,
         cursor: &mut PausedPagedQuery,
@@ -154,6 +163,16 @@ impl<C: FirebirdClient> PageConnection for Connection<C> {
             pending: None,
             exhausted: false,
         })
+    }
+
+    fn page_columns(
+        &mut self,
+        cursor: &PausedPagedQuery,
+    ) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
+        let index = self.paged_statement_index(cursor)?;
+        self.cli
+            .statement_descriptors(&mut self.paged_statements[index].statement.handle)
+            .map(|(_, columns)| columns)
     }
 
     fn fetch_page(

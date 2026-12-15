@@ -4,6 +4,26 @@ mk_tests_default! {
     use rsfbclient_core::ibase;
 
     #[test]
+    fn describe_empty_cursor_before_fetch() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().connect()?.into();
+        let sql = "SELECT D.RDB$RELATION_ID AS RID FROM RDB$RELATIONS D WHERE 1=0";
+        conn.begin_transaction()?;
+        conn.with_query_cursor(sql, |_, cursor| {
+            let columns = cursor.output_columns()?;
+            assert_eq!(columns[0].name, "RID");
+            assert_eq!(columns[0].field.as_deref(), Some("RDB$RELATION_ID"));
+            assert!(cursor.fetch()?.is_none());
+            Ok(())
+        })?;
+        let mut page = conn.query_paged(sql, vec![])?;
+        assert_eq!(page.output_columns()?[0].relation.as_deref(), Some("RDB$RELATIONS"));
+        assert!(page.fetch(1)?.0.is_empty());
+        assert_eq!(page.output_columns()?[0].name, "RID");
+        page.close()?;
+        conn.rollback()
+    }
+
+    #[test]
     fn prepared_description_keeps_origins_parameters_and_transaction() -> Result<(), FbError> {
         let mut conn: SimpleConnection = cbuilder().connect()?.into();
         conn.execute("RECREATE TABLE RSFB_DESCRIBE (ID INTEGER NOT NULL, TOTAL NUMERIC(18,4))", ())?;

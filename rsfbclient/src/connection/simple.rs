@@ -22,6 +22,10 @@ use std::convert::{From, TryFrom};
 /// A SELECT cursor with access to the transaction that owns its ARRAY values.
 pub trait QueryCursor {
     fn fetch(&mut self) -> Result<Option<crate::Row>, FbError>;
+    /// Describe the active SELECT without preparing it again or fetching rows.
+    fn output_columns(&mut self) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
+        Err("This cursor cannot describe its output".into())
+    }
     fn array_reader(&mut self) -> &mut dyn ArrayReadContext;
     /// Borrow a deferred BLOB from the transaction that owns these rows.
     fn blob(&mut self, _locator: BlobReference) -> Result<crate::Blob<'_>, FbError> {
@@ -38,6 +42,14 @@ impl<C: rsfbclient_core::FirebirdClient> QueryCursor
 
     fn array_reader(&mut self) -> &mut dyn ArrayReadContext {
         self.tr
+    }
+
+    fn output_columns(&mut self) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
+        self.tr
+            .conn
+            .cli
+            .statement_descriptors(&mut self.stmt.handle)
+            .map(|(_, columns)| columns)
     }
 
     fn blob(&mut self, locator: BlobReference) -> Result<crate::Blob<'_>, FbError> {
@@ -766,6 +778,20 @@ impl PageConnection for SimpleConnection {
             TypeConnectionContainer::NativeDynLoad(c) => c.start_page(sql, params),
             #[cfg(feature = "pure_rust")]
             TypeConnectionContainer::PureRust(c) => c.start_page(sql, params),
+        }
+    }
+
+    fn page_columns(
+        &mut self,
+        cursor: &PausedPagedQuery,
+    ) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.page_columns(cursor),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.page_columns(cursor),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.page_columns(cursor),
         }
     }
 
