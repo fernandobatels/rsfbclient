@@ -225,7 +225,7 @@ impl ParamBuffer {
             }
 
             SqlType::Timestamp(dt) => {
-                let ts = rsfbclient_core::date_time::encode_timestamp(dt);
+                let ts = ibase::ISC_TIMESTAMP::from(dt);
 
                 (mem::size_of_val(&ts), Timestamp(Box::new(ts)))
             }

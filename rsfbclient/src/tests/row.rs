@@ -6,6 +6,7 @@
 
 mk_tests_default! {
     use crate::{prelude::*, FbError, Row, EngineVersion, SystemInfos};
+    #[cfg(feature = "chrono")]
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
     use rsfbclient_core::ColumnToVal;
     use std::str;
@@ -384,6 +385,27 @@ mk_tests_default! {
         Ok(())
     }
 
+    #[cfg(feature = "jiff")]
+    #[test]
+    fn dates_jiff() -> Result<(), FbError> {
+        use jiff::civil::{date, time, Date, DateTime, Time};
+
+        let mut conn = cbuilder().connect()?;
+
+        let (a, b, c): (Date, DateTime, Time) = conn
+            .query_first(
+                "select cast('2010-10-10' as date), cast('2010-10-10 10:10:10.1234' as TIMESTAMP), cast('10:10:10' as TIME) from rdb$database",
+                (),
+            )?
+            .unwrap();
+        assert_eq!(date(2010, 10, 10), a);
+        assert_eq!(date(2010, 10, 10).at(10, 10, 10, 123_400_000), b);
+        assert_eq!(time(10, 10, 10, 0), c);
+
+        Ok(())
+    }
+
+    #[cfg(feature = "chrono")]
     #[test]
     fn dates() -> Result<(), FbError> {
         let mut conn = cbuilder().connect()?;
@@ -722,7 +744,7 @@ mod raw_stream {
             RawValue::Decimal(d) => d.to_string(),
             RawValue::Boolean(b) => b.to_string(),
             RawValue::Timestamp(ts) => ts.to_string(),
-            RawValue::ZonedTimestamp(ts) => ts.utc()?.to_string(),
+            RawValue::ZonedTimestamp(ts) => ts.utc_timestamp().to_string(),
         })
     }
 

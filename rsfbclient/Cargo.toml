@@ -11,9 +11,10 @@ license = "MIT"
 readme = "../README.md"
 
 [dependencies]
-chrono = { version = "0.4.19", features = ["clock", "std"], default-features = false }
+chrono = { version = "0.4.19", features = ["clock", "std"], default-features = false, optional = true }
+jiff = { version = "1", default-features = false, features = ["std"], optional = true }
 lru-cache = "0.1.2"
-rsfbclient-core = { version = "0.30.0", path = "../rsfbclient-core" }
+rsfbclient-core = { version = "0.30.0", path = "../rsfbclient-core", default-features = false }
 rsfbclient-native = { version = "0.30.0", path = "../rsfbclient-native", optional = true }
 rsfbclient-rust = { version = "0.30.0", path = "../rsfbclient-rust", optional = true }
 rsfbclient-derive = { version = "0.30.0", path = "../rsfbclient-derive" }
@@ -25,7 +26,9 @@ rand = "0.8.3"
 r2d2 = "0.8.9"
 
 [features]
-default = ["linking"]
+default = ["linking", "chrono"]
+chrono = ["dep:chrono", "rsfbclient-core/chrono"]
+jiff = ["dep:jiff", "rsfbclient-core/jiff"]
 dynamic_loading = ["rsfbclient-native/dynamic_loading", "native_client"]
 linking = ["rsfbclient-native/linking", "native_client"]
 embedded_tests = []

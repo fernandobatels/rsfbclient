@@ -134,7 +134,7 @@
 //! | `CHAR`, `VARCHAR` | `String` (decoded with the connection charset) |
 //! | `BLOB SUB_TYPE TEXT` | `String` |
 //! | `BLOB SUB_TYPE BINARY` | `Vec<u8>` |
-//! | `DATE`, `TIME`, `TIMESTAMP` | `chrono::NaiveDate` / `NaiveTime` / `NaiveDateTime` |
+//! | `DATE`, `TIME`, `TIMESTAMP` | `chrono::NaiveDate` / `NaiveTime` / `NaiveDateTime` (feature `chrono`, on by default), or `jiff::civil::Date` / `Time` / `DateTime` (feature `jiff`) |
 //! | `BOOLEAN` | `bool` (Firebird 3+) |
 //! | any nullable column | `Option<T>` |
 //!
@@ -194,9 +194,9 @@ pub use crate::{
     utils::{EngineVersion, SystemInfos},
 };
 pub use rsfbclient_core::{
-    Column, ColumnDesc, ColumnToVal, Dialect, ExternalPsqlContext, FbError, FromRow, IntoParam,
-    IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics, SqlType, StatementDescription,
-    StmtPlan, StmtType, ZonedTimestamp,
+    Column, ColumnDesc, ColumnToVal, Dialect, ExternalPsqlContext, FbError, FbTimestamp, FromRow,
+    IntoParam, IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics, SqlType,
+    StatementDescription, StmtPlan, StmtType, ZonedTimestamp,
 };
 
 pub use rsfbclient_core::DatabaseIdentity;

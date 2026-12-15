@@ -286,7 +286,7 @@ jobs:
         if: matrix.plataform != 'macos' || matrix.build != 'linking'
         with:
           command: test
-          args: -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+          args: -p rsfbclient --no-default-features --features '${{ matrix.features }} chrono jiff' -- --test-threads 1
 
       - name: Run cargo test on rsfbclient-rust
         uses: actions-rs/cargo@v1
@@ -306,7 +306,7 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Generate Code Coverage
-        run: cargo llvm-cov --lcov --output-path lcov.info -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+        run: cargo llvm-cov --lcov --output-path lcov.info -p rsfbclient --no-default-features --features '${{ matrix.features }} chrono jiff' -- --test-threads 1
 
       - name: Coveralls Parallel on rsfbclient
         uses: coverallsapp/github-action@master
@@ -407,7 +407,7 @@ jobs:
         uses: actions-rs/cargo@v1
         with:
           command: test
-          args: -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+          args: -p rsfbclient --no-default-features --features '${{ matrix.features }} chrono jiff' -- --test-threads 1
 
   security:
     name: security

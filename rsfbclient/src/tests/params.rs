@@ -6,6 +6,7 @@
 
 mk_tests_default! {
     use crate::{prelude::*, FbError, SqlType, EngineVersion, SystemInfos};
+    #[cfg(feature = "chrono")]
     use chrono::{NaiveDate, NaiveTime};
     use rand::{distributions::Standard, Rng};
 
@@ -289,6 +290,43 @@ mk_tests_default! {
         Ok(())
     }
 
+    #[cfg(feature = "jiff")]
+    #[test]
+    fn dates_jiff() -> Result<(), FbError> {
+        use jiff::civil::{date, time};
+
+        let mut conn = cbuilder().connect()?;
+
+        conn.execute("DROP TABLE PDATES_JIFF", ()).ok();
+        conn.execute(
+            "CREATE TABLE PDATES_JIFF (ref char(1), a date, b timestamp, c time)",
+            (),
+        )?;
+        conn.execute(
+            "insert into pdates_jiff (ref, a) values ('a', ?)",
+            (date(2009, 8, 7),),
+        )?;
+        conn.execute(
+            "insert into pdates_jiff (ref, b) values ('b', ?)",
+            (date(2009, 8, 7).at(11, 32, 25, 0),),
+        )?;
+        conn.execute(
+            "insert into pdates_jiff (ref, c) values ('c', ?)",
+            (time(11, 22, 33, 0),),
+        )?;
+        for sql in [
+            "select 1 from pdates_jiff where ref = 'a' and a = '2009-08-07'",
+            "select 1 from pdates_jiff where ref = 'b' and b = '2009-08-07 11:32:25'",
+            "select 1 from pdates_jiff where ref = 'c' and c = '11:22:33'",
+        ] {
+            let found: Option<(i16,)> = conn.query_first(sql, ())?;
+            assert!(found.is_some(), "{sql}");
+        }
+
+        Ok(())
+    }
+
+    #[cfg(feature = "chrono")]
     #[test]
     fn dates() -> Result<(), FbError> {
         let mut conn = cbuilder().connect()?;

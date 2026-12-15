@@ -21,6 +21,7 @@ A [Firebird](https://firebirdsql.org/) client library for the [Rust programming 
 - [x] Firebird embedded support
 - [x] Events and services (backup, restore, ...)
 - [x] Diesel backend and r2d2 connection pool
+- [x] Date and time values as `chrono` (feature `chrono`, on by default) or `jiff` (feature `jiff`); disable the default features to use neither
 
 ## Crates
 

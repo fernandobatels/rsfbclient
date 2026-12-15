@@ -1,8 +1,11 @@
 //! Firebird 4 introduced DECFLOAT and temporal values with time zones.
 mk_tests_default! {
+    #[allow(unused_imports)]
     use crate::{prelude::*, EngineVersion, FbError, Row, SystemInfos};
+    #[allow(unused_imports)]
     use rsfbclient_core::ibase;
 
+    #[cfg(feature = "chrono")]
     #[test]
     fn exact_zoned_timestamps_distinguish_the_repeated_local_hour() -> Result<(), FbError> {
         use crate::ZonedTimestamp;
@@ -29,6 +32,7 @@ mk_tests_default! {
         Ok(())
     }
 
+    #[cfg(feature = "chrono")]
     #[test]
     fn extended_scalars_keep_server_text_and_original_types() -> Result<(), FbError> {
         let mut conn = cbuilder().connect()?;

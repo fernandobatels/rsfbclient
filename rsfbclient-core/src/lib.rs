@@ -29,7 +29,7 @@ pub use row::*;
 pub use statement_info::*;
 pub use transaction::*;
 
-pub use date_time::ZonedTimestamp;
+pub use date_time::{FbTimestamp, ZonedTimestamp};
 pub use decimal::FixedDecimal;
 
 #[derive(Debug, Clone)]
@@ -53,7 +53,7 @@ pub enum SqlType {
     /// Fixed-point NUMERIC/DECIMAL without a floating-point conversion.
     Decimal(FixedDecimal),
 
-    Timestamp(chrono::NaiveDateTime),
+    Timestamp(FbTimestamp),
 
     /// A lossless result for an opt-in zoned timestamp or a zoned bind parameter.
     ZonedTimestamp(ZonedTimestamp),

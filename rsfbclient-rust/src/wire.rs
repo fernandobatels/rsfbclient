@@ -1288,11 +1288,7 @@ impl RowSink for ParsedColumnSink<'_> {
         sqltype: u32,
         ts: ibase::ISC_TIMESTAMP,
     ) -> Result<(), FbError> {
-        self.push(
-            var,
-            sqltype,
-            SqlType::Timestamp(rsfbclient_core::date_time::decode_timestamp(ts)),
-        );
+        self.push(var, sqltype, SqlType::Timestamp(ts.into()));
         Ok(())
     }
 
@@ -1408,11 +1404,7 @@ impl RowSink for ColumnSink<'_> {
         sqltype: u32,
         ts: ibase::ISC_TIMESTAMP,
     ) -> Result<(), FbError> {
-        self.push(
-            var,
-            sqltype,
-            SqlType::Timestamp(rsfbclient_core::date_time::decode_timestamp(ts)),
-        );
+        self.push(var, sqltype, SqlType::Timestamp(ts.into()));
         Ok(())
     }
 
@@ -1497,9 +1489,7 @@ impl RowSink for RawSink<'_> {
         _sqltype: u32,
         ts: ibase::ISC_TIMESTAMP,
     ) -> Result<(), FbError> {
-        self.out.push(RawValue::Timestamp(
-            rsfbclient_core::date_time::decode_timestamp(ts),
-        ));
+        self.out.push(RawValue::Timestamp(ts.into()));
         Ok(())
     }
 

@@ -10,13 +10,17 @@ categories = ["database"]
 license = "MIT"
 
 [dependencies]
-chrono = { version = "0.4.19", features = ["clock", "std"], default-features = false }
+chrono = { version = "0.4.19", features = ["clock", "std"], default-features = false, optional = true }
+jiff = { version = "1", default-features = false, features = ["std"], optional = true }
 num_enum = "0.5.7"
 thiserror = "1.0.24"
 encoding-next = "0.3"
 regex = "1.4.3"
 
 [features]
+default = ["chrono"]
+chrono = ["dep:chrono"]
+jiff = ["dep:jiff"]
 
 [package.metadata.docs.rs]
 all-features = true
