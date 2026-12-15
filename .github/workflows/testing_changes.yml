@@ -66,6 +66,14 @@ jobs:
           command: check
           args: --verbose -p rsfbclient
 
+      - name: Check feature combinations and core unit tests
+        run: |
+          cargo check --tests -p rsfbclient --no-default-features --features pure_rust
+          cargo check --tests -p rsfbclient --no-default-features --features 'pure_rust jiff'
+          cargo test -p rsfbclient-core --no-default-features
+          cargo test -p rsfbclient-core --no-default-features --features jiff
+          cargo test -p rsfbclient-core --features 'chrono jiff'
+
       - name: Run cargo clippy
         uses: actions-rs/clippy-check@v1
         continue-on-error: true # show all errors
@@ -124,13 +132,13 @@ jobs:
           - firebird: v5
             image: "5.0"
           - build: linking
-            features: linking chrono jiff
+            features: linking
             features_diesel: linking
           - build: dynamic_loading
-            features: dynamic_loading chrono jiff
+            features: dynamic_loading
             features_diesel: dynamic_loading
           - build: pure_rust
-            features: pure_rust chrono jiff
+            features: pure_rust
             features_diesel: pure_rust
     runs-on: "${{ matrix.os }}"
     steps:
@@ -286,7 +294,7 @@ jobs:
         if: matrix.plataform != 'macos' || matrix.build != 'linking'
         with:
           command: test
-          args: -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+          args: -p rsfbclient --no-default-features --features '${{ matrix.features }} chrono jiff' -- --test-threads 1
 
       - name: Run cargo test on rsfbclient-rust
         uses: actions-rs/cargo@v1
@@ -306,7 +314,7 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Generate Code Coverage
-        run: cargo llvm-cov --lcov --output-path lcov.info -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+        run: cargo llvm-cov --lcov --output-path lcov.info -p rsfbclient --no-default-features --features '${{ matrix.features }} chrono jiff' -- --test-threads 1
 
       - name: Coveralls Parallel on rsfbclient
         uses: coverallsapp/github-action@master
@@ -380,9 +388,9 @@ jobs:
         build: [linking, dynamic_loading]
         include:
           - build: linking
-            features: linking embedded_tests chrono jiff
+            features: linking embedded_tests
           - build: dynamic_loading
-            features: dynamic_loading embedded_tests chrono jiff
+            features: dynamic_loading embedded_tests
     steps:
       - name: Checkout sources
         uses: actions/checkout@v2
@@ -407,7 +415,7 @@ jobs:
         uses: actions-rs/cargo@v1
         with:
           command: test
-          args: -p rsfbclient --no-default-features --features '${{ matrix.features }}' -- --test-threads 1
+          args: -p rsfbclient --no-default-features --features '${{ matrix.features }} chrono jiff' -- --test-threads 1
 
   security:
     name: security

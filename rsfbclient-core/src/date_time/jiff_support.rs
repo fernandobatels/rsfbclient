@@ -21,8 +21,9 @@ fn to_jiff_date(date: ibase::ISC_DATE) -> Result<Date, FbError> {
 
 fn to_jiff_time(time: ibase::ISC_TIME) -> Result<Time, FbError> {
     let (hour, minute, second, fraction) = decode_time_parts(time);
+    let hour = i8::try_from(hour).map_err(|_| FbError::from("Invalid Firebird time"))?;
     Time::new(
-        hour as i8,
+        hour,
         minute as i8,
         second as i8,
         (fraction * FRACTION_TO_NANOS) as i32,
@@ -93,7 +94,7 @@ impl TryFrom<ZonedTimestamp> for jiff::Timestamp {
     /// The instant of a Firebird zoned timestamp.
     fn try_from(zoned: ZonedTimestamp) -> Result<Self, Self::Error> {
         let utc = DateTime::try_from(zoned.utc_timestamp())?;
-        jiff::tz::TimeZone::UTC
+        jiff::tz::Offset::UTC
             .to_timestamp(utc)
             .map_err(|e| FbError::from(e.to_string()))
     }
@@ -115,9 +116,8 @@ impl IntoParam for Date {
 impl IntoParam for Time {
     fn into_param(self) -> SqlType {
         // Mimics firebird conversion
-        let today = jiff::Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .date();
+        let now = jiff::Timestamp::now();
+        let today = jiff::tz::Offset::UTC.to_datetime(now).date();
         today.to_datetime(self).into_param()
     }
 }
@@ -192,6 +192,10 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+        match time(11, 22, 33, 400_000).into_param() {
+            SqlType::Timestamp(ts) => assert_eq!(ts.time_parts(), (11, 22, 33, 4)),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
@@ -204,5 +208,12 @@ mod tests {
         };
         let expected: jiff::Timestamp = "1858-11-17T01:00:00Z".parse().unwrap();
         assert_eq!(jiff::Timestamp::try_from(zoned).unwrap(), expected);
+    }
+
+    #[test]
+    fn out_of_range_returns_error() {
+        assert!(Date::try_from(FbTimestamp::new(i32::MAX, 0)).is_err());
+        let bad_time = 86_400 * ibase::ISC_TIME_SECONDS_PRECISION;
+        assert!(Time::try_from(FbTimestamp::new(0, bad_time)).is_err());
     }
 }

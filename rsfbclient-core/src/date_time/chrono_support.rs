@@ -82,12 +82,23 @@ impl ZonedTimestamp {
     }
 }
 
+/// Fallibly convert a Firebird numeric day to a [`NaiveDate`].
+///
+/// Returns an [`FbError`] if `date` falls outside the range supported by `chrono`.
+pub fn try_decode_date(date: ibase::ISC_DATE) -> Result<NaiveDate, FbError> {
+    to_naive_date(date)
+}
+
 /// Convert a numeric day to a date. (Ported from the firebird source)
+///
+/// Unlike [`ColumnToVal::to_val`] and `NaiveDate::try_from(FbTimestamp)`, this
+/// helper panics on out-of-range values; prefer [`try_decode_date`] for fallible
+/// conversion.
 ///
 /// # Panics
 /// If the day is outside of the range supported by `chrono`.
 pub fn decode_date(date: ibase::ISC_DATE) -> NaiveDate {
-    to_naive_date(date).expect("Firebird date out of range")
+    try_decode_date(date).expect("Firebird date out of range")
 }
 
 /// Convert a date to a numeric day. (Ported from the firebird source)
@@ -95,12 +106,23 @@ pub fn encode_date(date: NaiveDate) -> ibase::ISC_DATE {
     from_naive_date(date)
 }
 
+/// Fallibly convert a Firebird numeric time to a [`NaiveTime`].
+///
+/// Returns an [`FbError`] if `time` is not a valid time of day (`>= 24h`).
+pub fn try_decode_time(time: ibase::ISC_TIME) -> Result<NaiveTime, FbError> {
+    to_naive_time(time)
+}
+
 /// Convert a numeric time to a time of day. (Ported from the firebird source)
+///
+/// Unlike [`ColumnToVal::to_val`] and `NaiveTime::try_from(FbTimestamp)`, this
+/// helper panics on invalid times; prefer [`try_decode_time`] for fallible
+/// conversion.
 ///
 /// # Panics
 /// If the time is not a valid time of day.
 pub fn decode_time(time: ibase::ISC_TIME) -> NaiveTime {
-    to_naive_time(time).expect("Firebird time out of range")
+    try_decode_time(time).expect("Firebird time out of range")
 }
 
 /// Convert a time of day to a numeric time. (Ported from the firebird source)
@@ -108,7 +130,18 @@ pub fn encode_time(time: NaiveTime) -> ibase::ISC_TIME {
     from_naive_time(time)
 }
 
-/// Convert a numeric timestamp to a DateTime
+/// Fallibly convert a Firebird numeric timestamp to a [`NaiveDateTime`].
+///
+/// Returns an [`FbError`] if the date or time component is out of range.
+pub fn try_decode_timestamp(ts: ibase::ISC_TIMESTAMP) -> Result<NaiveDateTime, FbError> {
+    FbTimestamp::from(ts).try_into()
+}
+
+/// Convert a numeric timestamp to a DateTime.
+///
+/// Unlike [`ColumnToVal::to_val`] and `NaiveDateTime::try_from(FbTimestamp)`,
+/// this helper panics on out-of-range values; prefer [`try_decode_timestamp`]
+/// for fallible conversion.
 ///
 /// # Panics
 /// If the timestamp is outside of the range supported by `chrono`.
@@ -221,5 +254,26 @@ mod tests {
             .and_hms_opt(1, 0, 0)
             .unwrap();
         assert_eq!(zoned.utc().unwrap(), expected);
+    }
+
+    #[test]
+    fn try_decode_rejects_out_of_range() {
+        let dt = NaiveDate::from_ymd_opt(2024, 2, 29)
+            .unwrap()
+            .and_hms_opt(23, 59, 59)
+            .unwrap();
+        let raw = encode_timestamp(dt);
+        assert_eq!(try_decode_date(raw.timestamp_date).unwrap(), dt.date());
+        assert_eq!(try_decode_time(raw.timestamp_time).unwrap(), dt.time());
+        assert_eq!(try_decode_timestamp(raw).unwrap(), dt);
+
+        assert!(try_decode_date(i32::MAX).is_err());
+        let bad_time = 86_400 * ibase::ISC_TIME_SECONDS_PRECISION;
+        assert!(try_decode_time(bad_time).is_err());
+        let bad_ts = ibase::ISC_TIMESTAMP {
+            timestamp_date: 0,
+            timestamp_time: bad_time,
+        };
+        assert!(try_decode_timestamp(bad_ts).is_err());
     }
 }

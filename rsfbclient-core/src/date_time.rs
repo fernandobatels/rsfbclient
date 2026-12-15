@@ -23,6 +23,7 @@ pub use chrono_support::*;
 mod jiff_support;
 
 /// Number of `ISC_TIME` units (1/10000 s) in a day.
+#[cfg(test)]
 const TICKS_PER_DAY: u32 = 86_400 * ibase::ISC_TIME_SECONDS_PRECISION;
 
 /// Nanoseconds in one `ISC_TIME` unit.
@@ -259,7 +260,7 @@ pub fn encode_date_parts(year: i32, month: u32, day: u32) -> ibase::ISC_DATE {
 /// Convert a numeric time to `(hours, minutes, seconds, fraction)`, with the
 /// fraction in 1/10000 of a second. (Ported from the firebird source)
 pub fn decode_time_parts(time: ibase::ISC_TIME) -> (u32, u32, u32, u32) {
-    let mut ntime = time % TICKS_PER_DAY;
+    let mut ntime = time;
 
     let hours = ntime / (3600 * ibase::ISC_TIME_SECONDS_PRECISION);
     ntime %= 3600 * ibase::ISC_TIME_SECONDS_PRECISION;
