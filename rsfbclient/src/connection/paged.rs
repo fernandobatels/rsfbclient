@@ -26,11 +26,6 @@ impl<'a> PagedQuery<'a> {
         &self.state.as_ref().unwrap().columns
     }
 
-    /// Describe the active SELECT without preparing it again or fetching rows.
-    pub fn output_columns(&mut self) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
-        self.connection.page_columns(self.state.as_ref().unwrap())
-    }
-
     /// Fetch up to `limit` rows without re-executing the SELECT.
     ///
     /// The flag indicates that another call can return a row or a pending error.
@@ -87,11 +82,12 @@ pub struct PausedPagedQuery {
 }
 
 pub(super) trait PageConnection: Send {
-    fn start_page(&mut self, sql: &str, params: Vec<SqlType>) -> Result<PausedPagedQuery, FbError>;
-    fn page_columns(
+    fn start_page(
         &mut self,
-        cursor: &PausedPagedQuery,
-    ) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError>;
+        sql: &str,
+        params: Vec<SqlType>,
+        descriptions: Option<&mut Vec<rsfbclient_core::ColumnDesc>>,
+    ) -> Result<PausedPagedQuery, FbError>;
     fn fetch_page(
         &mut self,
         cursor: &mut PausedPagedQuery,
@@ -115,8 +111,20 @@ impl<C: FirebirdClient> Connection<C> {
         sql: &str,
         params: Vec<SqlType>,
     ) -> Result<PagedQuery<'_>, FbError> {
-        let state = self.start_page(sql, params)?;
+        let state = self.start_page(sql, params, None)?;
         Ok(self.resume_paged_query(state))
+    }
+
+    /// Read output metadata before execution. Querying the statement again
+    /// after a partial fetch can consume a pending server error.
+    pub fn query_paged_described(
+        &mut self,
+        sql: &str,
+        params: Vec<crate::SqlType>,
+    ) -> Result<(PagedQuery<'_>, Vec<rsfbclient_core::ColumnDesc>), FbError> {
+        let mut columns = Vec::new();
+        let state = self.start_page(sql, params, Some(&mut columns))?;
+        Ok((self.resume_paged_query(state), columns))
     }
 
     /// Resume a cursor paused on this connection.
@@ -129,7 +137,12 @@ impl<C: FirebirdClient> Connection<C> {
 }
 
 impl<C: FirebirdClient> PageConnection for Connection<C> {
-    fn start_page(&mut self, sql: &str, params: Vec<SqlType>) -> Result<PausedPagedQuery, FbError> {
+    fn start_page(
+        &mut self,
+        sql: &str,
+        params: Vec<SqlType>,
+        descriptions: Option<&mut Vec<rsfbclient_core::ColumnDesc>>,
+    ) -> Result<PausedPagedQuery, FbError> {
         if !self.in_transaction {
             return Err("Paged queries require an explicitly active transaction".into());
         }
@@ -141,7 +154,15 @@ impl<C: FirebirdClient> PageConnection for Connection<C> {
                 statement.stmt_type,
                 StmtType::Select | StmtType::SelectForUpd
             ) {
-                statement.query(tr.conn, &mut tr.data, params)
+                let describe = if let Some(output) = descriptions {
+                    tr.conn
+                        .cli
+                        .statement_descriptors(&mut statement.handle)
+                        .map(|(_, columns)| *output = columns)
+                } else {
+                    Ok(())
+                };
+                describe.and_then(|()| statement.query(tr.conn, &mut tr.data, params))
             } else {
                 Err("Paged queries require a SELECT statement".into())
             };
@@ -163,16 +184,6 @@ impl<C: FirebirdClient> PageConnection for Connection<C> {
             pending: None,
             exhausted: false,
         })
-    }
-
-    fn page_columns(
-        &mut self,
-        cursor: &PausedPagedQuery,
-    ) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
-        let index = self.paged_statement_index(cursor)?;
-        self.cli
-            .statement_descriptors(&mut self.paged_statements[index].statement.handle)
-            .map(|(_, columns)| columns)
     }
 
     fn fetch_page(

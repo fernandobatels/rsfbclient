@@ -22,10 +22,6 @@ use std::convert::{From, TryFrom};
 /// A SELECT cursor with access to the transaction that owns its ARRAY values.
 pub trait QueryCursor {
     fn fetch(&mut self) -> Result<Option<crate::Row>, FbError>;
-    /// Describe the active SELECT without preparing it again or fetching rows.
-    fn output_columns(&mut self) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
-        Err("This cursor cannot describe its output".into())
-    }
     fn array_reader(&mut self) -> &mut dyn ArrayReadContext;
     /// Borrow a deferred BLOB from the transaction that owns these rows.
     fn blob(&mut self, _locator: BlobReference) -> Result<crate::Blob<'_>, FbError> {
@@ -44,14 +40,6 @@ impl<C: rsfbclient_core::FirebirdClient> QueryCursor
         self.tr
     }
 
-    fn output_columns(&mut self) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
-        self.tr
-            .conn
-            .cli
-            .statement_descriptors(&mut self.stmt.handle)
-            .map(|(_, columns)| columns)
-    }
-
     fn blob(&mut self, locator: BlobReference) -> Result<crate::Blob<'_>, FbError> {
         self.tr.blob(locator)
     }
@@ -61,7 +49,12 @@ fn with_query_cursor<C: rsfbclient_core::FirebirdClient, T>(
     connection: &mut Connection<C>,
     sql: &str,
     params: Vec<crate::SqlType>,
-    consume: impl FnOnce(&[String], &mut dyn QueryCursor) -> Result<T, FbError>,
+    describe: bool,
+    consume: impl FnOnce(
+        &[String],
+        Vec<rsfbclient_core::ColumnDesc>,
+        &mut dyn QueryCursor,
+    ) -> Result<T, FbError>,
 ) -> Result<T, FbError> {
     connection.with_transaction(|transaction| {
         let mut statement = crate::Statement::prepare(transaction, sql, false)?;
@@ -76,8 +69,13 @@ fn with_query_cursor<C: rsfbclient_core::FirebirdClient, T>(
             .conn
             .cli
             .output_column_names(&statement.data.handle);
+        let descriptors = if describe {
+            statement.describe()?.columns
+        } else {
+            Vec::new()
+        };
         let mut rows = statement.query::<crate::Row, _>(params)?;
-        consume(&columns, &mut rows)
+        consume(&columns, descriptors, &mut rows)
     })
 }
 
@@ -127,13 +125,49 @@ impl SimpleConnection {
         params: Vec<crate::SqlType>,
         consume: impl FnOnce(&[String], &mut dyn QueryCursor) -> Result<T, FbError>,
     ) -> Result<T, FbError> {
+        self.query_cursor_impl(sql, params, false, |names, _, cursor| {
+            consume(names, cursor)
+        })
+    }
+
+    /// Read output descriptors from the prepared SELECT before opening its cursor.
+    pub fn with_described_query_cursor<T>(
+        &mut self,
+        sql: &str,
+        params: Vec<crate::SqlType>,
+        consume: impl FnOnce(
+            &[String],
+            Vec<rsfbclient_core::ColumnDesc>,
+            &mut dyn QueryCursor,
+        ) -> Result<T, FbError>,
+    ) -> Result<T, FbError> {
+        self.query_cursor_impl(sql, params, true, consume)
+    }
+
+    fn query_cursor_impl<T>(
+        &mut self,
+        sql: &str,
+        params: Vec<crate::SqlType>,
+        describe: bool,
+        consume: impl FnOnce(
+            &[String],
+            Vec<rsfbclient_core::ColumnDesc>,
+            &mut dyn QueryCursor,
+        ) -> Result<T, FbError>,
+    ) -> Result<T, FbError> {
         match &mut self.inner {
             #[cfg(feature = "linking")]
-            TypeConnectionContainer::NativeDynLink(c) => with_query_cursor(c, sql, params, consume),
+            TypeConnectionContainer::NativeDynLink(c) => {
+                with_query_cursor(c, sql, params, describe, consume)
+            }
             #[cfg(feature = "dynamic_loading")]
-            TypeConnectionContainer::NativeDynLoad(c) => with_query_cursor(c, sql, params, consume),
+            TypeConnectionContainer::NativeDynLoad(c) => {
+                with_query_cursor(c, sql, params, describe, consume)
+            }
             #[cfg(feature = "pure_rust")]
-            TypeConnectionContainer::PureRust(c) => with_query_cursor(c, sql, params, consume),
+            TypeConnectionContainer::PureRust(c) => {
+                with_query_cursor(c, sql, params, describe, consume)
+            }
         }
     }
 
@@ -752,8 +786,20 @@ impl SimpleConnection {
         sql: &str,
         params: Vec<crate::SqlType>,
     ) -> Result<PagedQuery<'_>, FbError> {
-        let state = self.start_page(sql, params)?;
+        let state = self.start_page(sql, params, None)?;
         Ok(self.resume_paged_query(state))
+    }
+
+    /// Read output metadata before execution. Querying the statement again
+    /// after a partial fetch can consume a pending server error.
+    pub fn query_paged_described(
+        &mut self,
+        sql: &str,
+        params: Vec<crate::SqlType>,
+    ) -> Result<(PagedQuery<'_>, Vec<rsfbclient_core::ColumnDesc>), FbError> {
+        let mut columns = Vec::new();
+        let state = self.start_page(sql, params, Some(&mut columns))?;
+        Ok((self.resume_paged_query(state), columns))
     }
 
     /// Resume a cursor paused on this connection.
@@ -770,28 +816,15 @@ impl PageConnection for SimpleConnection {
         &mut self,
         sql: &str,
         params: Vec<crate::SqlType>,
+        descriptions: Option<&mut Vec<rsfbclient_core::ColumnDesc>>,
     ) -> Result<PausedPagedQuery, FbError> {
         match &mut self.inner {
             #[cfg(feature = "linking")]
-            TypeConnectionContainer::NativeDynLink(c) => c.start_page(sql, params),
+            TypeConnectionContainer::NativeDynLink(c) => c.start_page(sql, params, descriptions),
             #[cfg(feature = "dynamic_loading")]
-            TypeConnectionContainer::NativeDynLoad(c) => c.start_page(sql, params),
+            TypeConnectionContainer::NativeDynLoad(c) => c.start_page(sql, params, descriptions),
             #[cfg(feature = "pure_rust")]
-            TypeConnectionContainer::PureRust(c) => c.start_page(sql, params),
-        }
-    }
-
-    fn page_columns(
-        &mut self,
-        cursor: &PausedPagedQuery,
-    ) -> Result<Vec<rsfbclient_core::ColumnDesc>, FbError> {
-        match &mut self.inner {
-            #[cfg(feature = "linking")]
-            TypeConnectionContainer::NativeDynLink(c) => c.page_columns(cursor),
-            #[cfg(feature = "dynamic_loading")]
-            TypeConnectionContainer::NativeDynLoad(c) => c.page_columns(cursor),
-            #[cfg(feature = "pure_rust")]
-            TypeConnectionContainer::PureRust(c) => c.page_columns(cursor),
+            TypeConnectionContainer::PureRust(c) => c.start_page(sql, params, descriptions),
         }
     }
 
