@@ -176,6 +176,7 @@ mod connection;
 mod events;
 mod query;
 mod statement;
+pub use statement::ParameterAdapter;
 mod transaction;
 mod utils;
 

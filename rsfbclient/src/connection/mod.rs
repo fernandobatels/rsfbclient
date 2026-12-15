@@ -101,6 +101,7 @@ pub struct Connection<C: FirebirdClient> {
 
     /// Cache for the prepared statements
     pub(crate) stmt_cache: StmtCache<StatementData<C>>,
+    pub(crate) parameter_adapter: Option<&'static dyn crate::ParameterAdapter>,
     pub(crate) last_prepare_time: Option<std::time::Duration>,
 
     /// Default transaction to be used when no explicit
@@ -141,6 +142,7 @@ impl<C: FirebirdClient> Connection<C> {
             handle,
             dialect: conf.dialect,
             stmt_cache,
+            parameter_adapter: None,
             last_prepare_time: None,
             def_tr: None,
             paged_statements: Vec::new(),
@@ -169,6 +171,7 @@ impl<C: FirebirdClient> Connection<C> {
             handle,
             dialect: conf.dialect,
             stmt_cache,
+            parameter_adapter: None,
             last_prepare_time: None,
             def_tr: None,
             paged_statements: Vec::new(),
@@ -425,6 +428,12 @@ impl<C: FirebirdClient> Connection<C> {
         timeout: Option<std::time::Duration>,
     ) -> Result<bool, FbError> {
         self.cli.set_io_timeout(timeout)
+    }
+
+    /// Configure an optional input adapter for subsequent executions, including
+    /// cached statements. Passing None restores the original SQL on next use.
+    pub fn set_parameter_adapter(&mut self, adapter: Option<&'static dyn crate::ParameterAdapter>) {
+        self.parameter_adapter = adapter;
     }
 
     /// Enable or disable measurement of statement preparation on this connection.

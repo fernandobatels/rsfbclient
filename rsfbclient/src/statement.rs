@@ -12,6 +12,28 @@ use rsfbclient_core::{
     Column, FbError, FirebirdClient, FreeStmtOp, FromRow, IntoParams, NamedParams, StmtType,
 };
 
+use rsfbclient_core::{ParameterDesc, SqlType};
+
+/// Application policy for binding values that need a different input message,
+/// such as oversized text. Called after named parameters have been resolved.
+/// No adapter is installed by default.
+pub trait ParameterAdapter: Sync {
+    /// Skip descriptor lookup for ordinary values.
+    fn needs_adaptation(&self, params: &[SqlType]) -> bool;
+
+    /// Adjust the positional values and optionally return replacement SQL.
+    /// Keep the statement kind, parameter order and result shape unchanged.
+    /// Use placeholders for all data. The encoder uses the attachment charset.
+    /// An error stops the operation before execution. Writes are never retried.
+    fn adapt(
+        &self,
+        sql: &str,
+        inputs: &[ParameterDesc],
+        params: &mut [SqlType],
+        encode: &dyn Fn(&str) -> Result<Vec<u8>, FbError>,
+    ) -> Result<Option<String>, FbError>;
+}
+
 pub struct Statement<'c, 't, C: FirebirdClient> {
     pub(crate) data: StatementData<C>,
     pub(crate) tr: &'t mut Transaction<'c, C>,
@@ -146,6 +168,8 @@ pub struct StatementData<C: FirebirdClient> {
     pub(crate) handle: C::StmtHandle,
     pub(crate) stmt_type: StmtType,
     named_params: NamedParams,
+    original_inputs: Option<Vec<ParameterDesc>>,
+    adapted_sql: Option<String>,
 }
 
 impl<C: FirebirdClient> StatementData<C>
@@ -179,7 +203,62 @@ where
             stmt_type,
             handle,
             named_params,
+            original_inputs: None,
+            adapted_sql: None,
         })
+    }
+
+    fn bind(
+        &mut self,
+        conn: &mut Connection<C>,
+        tr: &mut TransactionData<C>,
+        params: impl IntoParams,
+    ) -> Result<Vec<SqlType>, FbError> {
+        let mut values = self.named_params.convert(params)?;
+        let sql = &self.named_params.sql;
+        let replacement = if let Some(adapter) = conn
+            .parameter_adapter
+            .filter(|a| a.needs_adaptation(&values))
+        {
+            // Always use the original descriptors, even on a cache hit after
+            // an execution that changed the input types.
+            if self.original_inputs.is_none() {
+                let (inputs, _) = conn.cli.statement_descriptors(&mut self.handle)?;
+                self.original_inputs = Some(inputs);
+            }
+            adapter.adapt(
+                sql,
+                self.original_inputs.as_deref().unwrap(),
+                &mut values,
+                &|text| conn.cli.encode_text(text),
+            )?
+        } else {
+            None
+        };
+        if self.adapted_sql != replacement {
+            let start = conn.last_prepare_time.map(|_| std::time::Instant::now());
+            let prepared = conn.cli.prepare_statement(
+                &mut conn.handle,
+                &mut tr.handle,
+                conn.dialect,
+                replacement.as_deref().unwrap_or(sql),
+            );
+            if let (Some(time), Some(start)) = (&mut conn.last_prepare_time, start) {
+                *time += start.elapsed();
+            }
+            let (kind, mut next) = prepared?;
+            if kind != self.stmt_type {
+                conn.cli.free_statement(&mut next, FreeStmtOp::Drop).ok();
+                return Err("Parameter adaptation changed the statement type".into());
+            }
+            if let Err(error) = conn.cli.free_statement(&mut self.handle, FreeStmtOp::Drop) {
+                conn.cli.free_statement(&mut next, FreeStmtOp::Drop).ok();
+                return Err(error);
+            }
+            self.handle = next;
+            self.adapted_sql = replacement;
+        }
+        Ok(values)
     }
 
     /// Execute the current statement without returnig any row
@@ -194,12 +273,10 @@ where
     where
         T: IntoParams,
     {
-        let rows_count = conn.cli.execute(
-            &mut conn.handle,
-            &mut tr.handle,
-            &mut self.handle,
-            self.named_params.convert(params)?,
-        )?;
+        let params = self.bind(conn, tr, params)?;
+        let rows_count =
+            conn.cli
+                .execute(&mut conn.handle, &mut tr.handle, &mut self.handle, params)?;
 
         if self.stmt_type == StmtType::Select {
             // Close the cursor, as it will not be used
@@ -221,12 +298,10 @@ where
     where
         T: IntoParams,
     {
-        let mut columns = conn.cli.execute2(
-            &mut conn.handle,
-            &mut tr.handle,
-            &mut self.handle,
-            self.named_params.convert(params)?,
-        )?;
+        let params = self.bind(conn, tr, params)?;
+        let mut columns =
+            conn.cli
+                .execute2(&mut conn.handle, &mut tr.handle, &mut self.handle, params)?;
         bind_blob_scopes(&mut columns, tr.blob_scope);
         Ok(columns)
     }
@@ -243,12 +318,9 @@ where
     where
         T: IntoParams,
     {
-        conn.cli.execute_cursor(
-            &mut conn.handle,
-            &mut tr.handle,
-            &mut self.handle,
-            self.named_params.convert(params)?,
-        )
+        let params = self.bind(conn, tr, params)?;
+        conn.cli
+            .execute_cursor(&mut conn.handle, &mut tr.handle, &mut self.handle, params)
     }
 
     /// Fetch for the next row, needs to be called after `query`
