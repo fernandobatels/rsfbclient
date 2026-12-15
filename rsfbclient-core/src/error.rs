@@ -50,6 +50,9 @@ pub struct ExternalPsqlContext {
     pub detail: Range<usize>,
     /// The external data source reported by the engine.
     pub data_source: String,
+    /// SQL fragment supplied by Firebird for an external statement failure.
+    /// The server may truncate it. Connection failures carry no statement.
+    pub statement: Option<String>,
 }
 
 impl ExternalPsqlContext {
@@ -78,6 +81,7 @@ impl ExternalPsqlContext {
         Some(Self {
             detail: offset..offset + detail.len(),
             data_source: source.trim().to_owned(),
+            statement: (code == crate::ibase::isc_eds_statement).then(|| arguments[2].clone()),
         })
     }
 }
@@ -118,4 +122,26 @@ pub fn err_type_conv<T>(from: SqlType, to: &str) -> Result<T, FbError> {
         "Can't convert {:?} column to {}",
         from, to
     )))
+}
+
+#[cfg(test)]
+mod external_context_tests {
+    use super::*;
+    use crate::ibase::{isc_eds_connection, isc_eds_statement};
+
+    #[test]
+    fn distinguishes_statement_text_from_connection_arguments() {
+        let parse = |code, args: &[&str]| {
+            let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+            ExternalPsqlContext::from_status_entry(code, "error: detail", &args, 3)
+        };
+        let args = ["execute", "detail", "select 1", "db"];
+        let context = parse(isc_eds_statement, &args).unwrap();
+        assert_eq!(context.statement.as_deref(), Some("select 1"));
+        assert_eq!(context.detail, 10..16);
+        assert!(parse(isc_eds_statement, &args[..3]).is_none());
+        let connection = parse(isc_eds_connection, &["open", "detail", "db"]).unwrap();
+        assert_eq!(connection.data_source, "db");
+        assert!(connection.statement.is_none());
+    }
 }
