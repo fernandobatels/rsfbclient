@@ -262,6 +262,28 @@ impl<C: FirebirdClient> Connection<C> {
         Ok(())
     }
 
+    // A deferred fetch policy applies to the whole transaction. Only cursors
+    // whose result can contain locators need to be retired. Be conservative
+    // when the backend cannot describe a statement.
+    pub(super) fn close_blob_pages(&mut self) {
+        for mut entry in std::mem::take(&mut self.paged_statements) {
+            let scalar = self
+                .cli
+                .statement_descriptors(&mut entry.statement.handle)
+                .is_ok_and(|(_, columns)| {
+                    !columns.is_empty()
+                        && columns
+                            .iter()
+                            .all(|column| column.sql_type != rsfbclient_core::ibase::SQL_BLOB)
+                });
+            if scalar && entry.id.strong_count() > 0 {
+                self.paged_statements.push(entry);
+            } else {
+                entry.statement.close(self).ok();
+            }
+        }
+    }
+
     pub(super) fn close_paged_statements(&mut self) {
         for mut entry in std::mem::take(&mut self.paged_statements) {
             entry.statement.close(self).ok();

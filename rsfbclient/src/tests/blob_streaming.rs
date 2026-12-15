@@ -4,6 +4,30 @@ mk_tests_default! {
     };
 
     #[test]
+    fn retaining_keeps_scalar_pages_with_deferred_fetch_enabled() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().connect()?.into();
+        for commit in [true, false] {
+            conn.begin_transaction()?;
+            conn.set_blob_fetch_mode(BlobFetchMode::Deferred)?;
+            let mut query = conn.query_paged(
+                "select 1 as id from rdb$database union all select 2 from rdb$database order by 1",
+                vec![],
+            )?;
+            let (rows, more) = query.fetch(1)?;
+            assert!(more);
+            assert_eq!(rows[0].get::<i32>(0)?, 1);
+            let cursor = query.pause();
+            conn.set_blob_fetch_mode(BlobFetchMode::Eager)?;
+            if commit { conn.commit_retaining()?; } else { conn.rollback_retaining()?; }
+            let (rows, more) = conn.resume_paged_query(cursor).fetch(1)?;
+            assert!(!more);
+            assert_eq!(rows[0].get::<i32>(0)?, 2);
+            conn.rollback()?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn streams_deferred_binary_blobs_in_the_owning_transaction() -> Result<(), FbError> {
         let mut conn: SimpleConnection = cbuilder().connect()?.into();
         let sql = "SELECT CAST(? AS BLOB SUB_TYPE BINARY) FROM RDB$DATABASE";
