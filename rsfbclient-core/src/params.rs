@@ -36,6 +36,7 @@ impl SqlType {
             ZonedTimestamp(_) => (ibase::SQL_TIMESTAMP_TZ + 1, 0),
             Null => (ibase::SQL_TEXT + 1, 0),
             Binary(_) => (ibase::SQL_BLOB + 1, 0),
+            BlobRef(blob) => (ibase::SQL_BLOB + 1, u32::from(blob.subtype() as u16)),
             Octets(_) => (
                 ibase::SQL_TEXT + 1,
                 u32::from(crate::charset::OCTETS_CHARSET_ID),

@@ -97,6 +97,18 @@ impl<'c> TryFrom<SimpleTransaction<'c>> for Transaction<'c, RustFbClient> {
 }
 
 impl<'c> SimpleTransaction<'c> {
+    /// Borrow the deferred BLOB identified by a locator from this transaction.
+    pub fn blob(&mut self, locator: crate::BlobReference) -> Result<crate::Blob<'_>, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeTransactionContainer::NativeDynLink(c) => c.blob(locator),
+            #[cfg(feature = "dynamic_loading")]
+            TypeTransactionContainer::NativeDynLoad(c) => c.blob(locator),
+            #[cfg(feature = "pure_rust")]
+            TypeTransactionContainer::PureRust(c) => c.blob(locator),
+        }
+    }
+
     /// Start a new transaction
     pub fn new(
         conn: &'c mut SimpleConnection,

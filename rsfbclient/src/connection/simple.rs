@@ -7,7 +7,7 @@ use super::{paged::PageConnection, ArrayReadContext};
 use crate::{
     Connection, Execute, FbError, FromRow, IntoParams, PagedQuery, PausedPagedQuery, Queryable,
 };
-use rsfbclient_core::{StmtType, TransactionConfiguration};
+use rsfbclient_core::{BlobFetchMode, BlobReference, StmtType, TransactionConfiguration};
 
 #[cfg(feature = "linking")]
 use rsfbclient_native::DynLink;
@@ -23,6 +23,10 @@ use std::convert::{From, TryFrom};
 pub trait QueryCursor {
     fn fetch(&mut self) -> Result<Option<crate::Row>, FbError>;
     fn array_reader(&mut self) -> &mut dyn ArrayReadContext;
+    /// Borrow a deferred BLOB from the transaction that owns these rows.
+    fn blob(&mut self, _locator: BlobReference) -> Result<crate::Blob<'_>, FbError> {
+        Err("This cursor does not support deferred BLOBs".into())
+    }
 }
 
 impl<C: rsfbclient_core::FirebirdClient> QueryCursor
@@ -34,6 +38,10 @@ impl<C: rsfbclient_core::FirebirdClient> QueryCursor
 
     fn array_reader(&mut self) -> &mut dyn ArrayReadContext {
         self.tr
+    }
+
+    fn blob(&mut self, locator: BlobReference) -> Result<crate::Blob<'_>, FbError> {
+        self.tr.blob(locator)
     }
 }
 
@@ -67,6 +75,31 @@ pub struct SimpleConnection {
 }
 
 impl SimpleConnection {
+    /// Enable deferred BLOBs for new statements in an explicit transaction.
+    /// Returns the previous mode.
+    pub fn set_blob_fetch_mode(&mut self, mode: BlobFetchMode) -> Result<BlobFetchMode, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.set_blob_fetch_mode(mode),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.set_blob_fetch_mode(mode),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.set_blob_fetch_mode(mode),
+        }
+    }
+
+    /// Borrow the deferred BLOB identified by a locator from this transaction.
+    pub fn blob(&mut self, locator: crate::BlobReference) -> Result<crate::Blob<'_>, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.blob(locator),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.blob(locator),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.blob(locator),
+        }
+    }
+
     /// Read prepared column names and stream rows from the same SELECT.
     pub fn with_query_cursor<T>(
         &mut self,

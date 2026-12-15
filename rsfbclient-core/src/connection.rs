@@ -86,6 +86,13 @@ pub trait FirebirdClientSqlOps {
     /// A statement handle
     type StmtHandle: Send;
 
+    /// Optional BLOB support for backends that can return deferred values.
+    fn blob_ops(
+        &mut self,
+    ) -> Option<&mut dyn FirebirdClientBlobOps<Self::DbHandle, Self::TrHandle>> {
+        None
+    }
+
     /// Start a new transaction, with the specified transaction parameter buffer
     fn begin_transaction(
         &mut self,

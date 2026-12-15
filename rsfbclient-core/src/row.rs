@@ -97,6 +97,7 @@ impl ColumnToVal<String> for Column {
             ZonedTimestamp(_) => Err("Read this zoned timestamp as ZonedTimestamp".into()),
 
             Array(_) => Err("An ARRAY requires a slice read".into()),
+            BlobRef(_) => Err("Read the deferred BLOB in its owning transaction".into()),
 
             Binary(_) => Err("This is a binary column. You cannot use string to access".into()),
 
@@ -105,6 +106,16 @@ impl ColumnToVal<String> for Column {
             Octets(_) => Err("Read OCTETS values as bytes".into()),
 
             Null => Err(err_column_null("String")),
+        }
+    }
+}
+
+impl ColumnToVal<crate::BlobReference> for Column {
+    fn to_val(self) -> Result<crate::BlobReference, FbError> {
+        match self.value {
+            BlobRef(locator) => Ok(locator),
+            Null => Err(err_column_null("BlobReference")),
+            _ => Err("This column is not a deferred BLOB".into()),
         }
     }
 }
