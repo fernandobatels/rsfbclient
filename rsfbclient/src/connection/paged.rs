@@ -267,15 +267,7 @@ impl<C: FirebirdClient> Connection<C> {
     // when the backend cannot describe a statement.
     pub(super) fn close_blob_pages(&mut self) {
         for mut entry in std::mem::take(&mut self.paged_statements) {
-            let scalar = self
-                .cli
-                .statement_descriptors(&mut entry.statement.handle)
-                .is_ok_and(|(_, columns)| {
-                    !columns.is_empty()
-                        && columns
-                            .iter()
-                            .all(|column| column.sql_type != rsfbclient_core::ibase::SQL_BLOB)
-                });
+            let scalar = !self.cli.has_blob_output(&entry.statement.handle);
             if scalar && entry.id.strong_count() > 0 {
                 self.paged_statements.push(entry);
             } else {
