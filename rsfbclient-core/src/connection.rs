@@ -142,6 +142,16 @@ pub trait FirebirdClientSqlOps {
         Err("This client does not expose prepared statement metadata".into())
     }
 
+    /// The access plan the server chose for a prepared statement (see
+    /// [`crate::StmtPlan`]): the legacy one-line `PLAN` and, on Firebird 3+,
+    /// the explained tree. One info round trip; the statement is not executed.
+    fn statement_plan(
+        &mut self,
+        _statement: &mut Self::StmtHandle,
+    ) -> Result<crate::StmtPlan, FbError> {
+        Err("This client does not expose access plans".into())
+    }
+
     /// Closes or drops a statement
     fn free_statement(
         &mut self,
