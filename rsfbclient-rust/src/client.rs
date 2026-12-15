@@ -106,6 +106,10 @@ enum FetchOne<T> {
     End,
     /// A fully consumed SQL error, after any completed rows.
     Error(FbError),
+    /// A row that was read in full, but a text column of it could not be
+    /// decoded in the connection charset. The rest of the batch is still on
+    /// the wire and must be drained before the error is reported.
+    DecodeError(FbError),
 }
 
 /// What one op_fetch_response is, decided from its framing alone (op code,
@@ -1564,6 +1568,7 @@ impl FirebirdWireConnection {
         let mut rows = Vec::new();
         let mut cursor_eof = false;
         let mut fetch_error = None;
+        let mut decode_error: Option<FbError> = None;
         let mut got = 0u32;
 
         loop {
@@ -1579,7 +1584,9 @@ impl FirebirdWireConnection {
 
             match one {
                 FetchOne::Row(cols) => {
-                    rows.push(cols);
+                    if decode_error.is_none() {
+                        rows.push(cols);
+                    }
                     got += 1;
                     // Same as in `read_batch_deferring_blobs`: the terminating
                     // op_fetch_response has to be consumed, so don't stop on
@@ -1594,6 +1601,12 @@ impl FirebirdWireConnection {
                     cursor_eof = true;
                     break;
                 }
+                // Keep reading: the rest of the batch is still on the wire.
+                // Rows after the bad one are dropped, as after a server error.
+                FetchOne::DecodeError(error) => {
+                    decode_error.get_or_insert(error);
+                    got += 1;
+                }
                 FetchOne::End => {
                     cursor_eof = true;
                     break;
@@ -1601,6 +1614,12 @@ impl FirebirdWireConnection {
             }
         }
 
+        // A decode error ends the cursor: the statement is closed as usual and
+        // the connection stays usable.
+        if decode_error.is_some() {
+            fetch_error = decode_error;
+            cursor_eof = true;
+        }
         stmt_handle.cursor_eof = cursor_eof;
         stmt_handle.fetch_error = fetch_error;
         stmt_handle.prefetched.extend(rows);
@@ -1626,6 +1645,7 @@ impl FirebirdWireConnection {
         let mut rows: Vec<Vec<ParsedColumn>> = Vec::new();
         let mut cursor_eof = false;
         let mut fetch_error = None;
+        let mut decode_error: Option<FbError> = None;
         let mut got = 0u32;
 
         loop {
@@ -1641,7 +1661,9 @@ impl FirebirdWireConnection {
 
             match one {
                 FetchOne::Row(cols) => {
-                    rows.push(cols);
+                    if decode_error.is_none() {
+                        rows.push(cols);
+                    }
                     got += 1;
                     // Do NOT stop on got>=count: after the rows, the server always
                     // sends a terminating op_fetch_response (messages=0 = end of
@@ -1660,6 +1682,12 @@ impl FirebirdWireConnection {
                     cursor_eof = true;
                     break;
                 }
+                // Keep reading: the rest of the batch is still on the wire.
+                // Rows after the bad one are dropped, as after a server error.
+                FetchOne::DecodeError(error) => {
+                    decode_error.get_or_insert(error);
+                    got += 1;
+                }
                 FetchOne::End => {
                     cursor_eof = true;
                     break;
@@ -1667,6 +1695,12 @@ impl FirebirdWireConnection {
             }
         }
 
+        // A decode error ends the cursor: the statement is closed as usual and
+        // the connection stays usable.
+        if decode_error.is_some() {
+            fetch_error = decode_error;
+            cursor_eof = true;
+        }
         stmt_handle.cursor_eof = cursor_eof;
         stmt_handle.fetch_error = fetch_error;
 
@@ -2219,11 +2253,11 @@ fn parse_execute2_response(
     // op_execute2 sends zero output messages on failure (and for a void
     // procedure). Its following op_response owns the actual SQL status.
     let mut header = resp.clone();
-    let parsed_cols = if header.get_u32()? == 0 {
+    let (parsed_cols, decode_error) = if header.get_u32()? == 0 {
         *resp = header;
-        Vec::new()
+        (Vec::new(), None)
     } else {
-        parse_sql_response(resp, xsqlda, version, charset, &inline)?
+        parse_sql_response_checked(resp, xsqlda, version, charset, &inline)?
     };
     // SQL output is followed by a complete op_response, including its opcode.
     let final_op = next_op_code(resp)?;
@@ -2231,6 +2265,10 @@ fn parse_execute2_response(
         return err_conn_rejected(final_op);
     }
     parse_response(resp)?;
+    // Reported only now, with the op_response consumed and the wire in sync.
+    if let Some(error) = decode_error {
+        return Err(error);
+    }
     Ok(parsed_cols)
 }
 
@@ -2303,8 +2341,9 @@ fn parse_one_fetch_response(
     }
 
     // Delegate to the crate parser (re-reads status+messages+data).
-    match parse_fetch_response(resp, xsqlda, version, charset, &inline)? {
-        Some(parsed) => Ok(FetchOne::Row(parsed)),
+    match parse_fetch_response_checked(resp, xsqlda, version, charset, &inline)? {
+        Some((_, Some(error))) => Ok(FetchOne::DecodeError(error)),
+        Some((parsed, None)) => Ok(FetchOne::Row(parsed)),
         None => Ok(FetchOne::End),
     }
 }
@@ -2326,8 +2365,9 @@ fn parse_one_fetch_response_columns(
         Framed::Row => {}
     }
 
-    match parse_fetch_response_columns(resp, xsqlda, version, charset)? {
-        Some(cols) => Ok(FetchOne::Row(cols)),
+    match parse_fetch_response_columns_checked(resp, xsqlda, version, charset)? {
+        Some((_, Some(error))) => Ok(FetchOne::DecodeError(error)),
+        Some((cols, None)) => Ok(FetchOne::Row(cols)),
         None => Ok(FetchOne::End),
     }
 }
