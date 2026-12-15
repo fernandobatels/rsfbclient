@@ -65,7 +65,11 @@ pub struct XSqlVar {
 
 impl XSqlVar {
     /// Coerces the data types of this XSqlVar as necessary
-    pub fn coerce(
+    pub fn coerce(&mut self, exact_zoned_timestamps: bool) -> Result<(), FbError> {
+        self.coerce_with_options(false, exact_zoned_timestamps)
+    }
+
+    pub(crate) fn coerce_with_options(
         &mut self,
         exact_zoned_times: bool,
         exact_zoned_timestamps: bool,
@@ -483,7 +487,7 @@ mod tests {
             ..Default::default()
         };
 
-        var.coerce(false, false).unwrap();
+        var.coerce(false).unwrap();
 
         assert_eq!(var.sqltype, ibase::SQL_INT128 as i16 + 1);
         assert_eq!(var.scale, -4);
@@ -503,7 +507,7 @@ mod tests {
             ..Default::default()
         };
 
-        var.coerce(false, false).unwrap();
+        var.coerce(false).unwrap();
 
         assert_eq!(var.sqltype, ibase::SQL_INT128 as i16 + 1);
         assert_eq!(var.scale, 0);

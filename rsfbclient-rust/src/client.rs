@@ -1344,7 +1344,7 @@ impl FirebirdWireConnection {
 
         // Coerce the output columns and transform to blr
         for var in xsqlda.iter_mut() {
-            var.coerce(exact_zoned_times, exact_zoned_timestamps)?;
+            var.coerce_with_options(exact_zoned_times, exact_zoned_timestamps)?;
         }
         let blr = xsqlda_to_blr(&xsqlda)?;
         let has_blob = xsqlda
