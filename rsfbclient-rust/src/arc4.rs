@@ -93,6 +93,10 @@ impl CryptStream<TcpStream> {
     pub fn peer_addr(&self) -> std::io::Result<SocketAddr> {
         self.stream.peer_addr()
     }
+    pub(crate) fn socket(&self) -> &TcpStream {
+        &self.stream
+    }
+
     pub(crate) fn clone_socket(&self) -> std::io::Result<TcpStream> {
         self.stream.try_clone()
     }
