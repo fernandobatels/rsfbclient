@@ -6,6 +6,21 @@
 
 use rsfbclient_core::{FbError, FromRow, IntoParams};
 
+/// The access plan of a statement that was run, read just before it executed.
+///
+/// It is its own `Result`: a failure to read the plan (an old server, a
+/// transient info error) does not fail the statement, whose rows or affected
+/// count are returned alongside.
+pub type PlanRead = Result<rsfbclient_core::StmtPlan, FbError>;
+
+/// A row iterator together with the access plan of the statement it reads.
+pub type RowsWithPlan<'a, R> = (Box<dyn Iterator<Item = Result<R, FbError>> + 'a>, PlanRead);
+
+/// The statement failed before its plan could be read.
+pub(crate) fn plan_not_read() -> PlanRead {
+    Err("The access plan was not read".into())
+}
+
 /// Implemented for types that can be used to execute sql queries
 pub trait Queryable {
     /// Returns the results of the query as an iterator.

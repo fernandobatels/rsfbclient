@@ -12,8 +12,11 @@ use std::mem;
 
 use super::{connection::Connection, statement::Statement};
 use crate::{
-    connection::stmt_cache::StmtCache, connection::stmt_cache::StmtCacheData,
-    statement::StatementData, Execute, Queryable,
+    connection::stmt_cache::StmtCache,
+    connection::stmt_cache::StmtCacheData,
+    query::{plan_not_read, PlanRead},
+    statement::StatementData,
+    Execute, Queryable,
 };
 
 mod simple;
@@ -152,10 +155,76 @@ impl<'c, C: FirebirdClient> Transaction<'c, C> {
         P: IntoParams,
         R: FromRow + 'static,
     {
+        self.open_query(sql, params, columns, None)
+    }
+
+    /// Like [`Queryable::query_iter`], and also return the access plan of the
+    /// statement that runs, read just before its cursor opens. A failure to
+    /// read the plan does not fail the query.
+    pub fn query_iter_with_plan<'a, P, R>(
+        &'a mut self,
+        sql: &str,
+        params: P,
+    ) -> Result<crate::query::RowsWithPlan<'a, R>, FbError>
+    where
+        P: IntoParams,
+        R: FromRow + 'static,
+    {
+        let mut plan = None;
+        let iter = self.open_query(sql, params, None, Some(&mut plan))?;
+        Ok((iter, plan.unwrap_or_else(plan_not_read)))
+    }
+
+    /// Like [`Queryable::query`], and also return the access plan of the
+    /// statement that ran.
+    pub fn query_with_plan<P, R>(
+        &mut self,
+        sql: &str,
+        params: P,
+    ) -> Result<(Vec<R>, PlanRead), FbError>
+    where
+        P: IntoParams,
+        R: FromRow + 'static,
+    {
+        let (iter, plan) = self.query_iter_with_plan(sql, params)?;
+        let rows = iter.collect::<Result<Vec<R>, FbError>>()?;
+        Ok((rows, plan))
+    }
+
+    /// Like [`Execute::execute`], and also return the access plan of the
+    /// statement that ran, read just before it executed.
+    pub fn execute_with_plan<P>(
+        &mut self,
+        sql: &str,
+        params: P,
+    ) -> Result<(usize, PlanRead), FbError>
+    where
+        P: IntoParams,
+    {
+        let mut plan = None;
+        let affected = self.execute_statement(sql, params, Some(&mut plan))?;
+        Ok((affected, plan.unwrap_or_else(plan_not_read)))
+    }
+
+    fn open_query<'a, P, R>(
+        &'a mut self,
+        sql: &str,
+        params: P,
+        columns: Option<&mut Vec<String>>,
+        plan: Option<&mut Option<PlanRead>>,
+    ) -> Result<Box<dyn Iterator<Item = Result<R, FbError>> + 'a>, FbError>
+    where
+        P: IntoParams,
+        R: FromRow + 'static,
+    {
         let params = params.to_params();
 
         // Get a statement from the cache
         let mut stmt_cache_data = StmtCache::get_or_prepare(self, sql, params.named())?;
+
+        if let Some(plan) = plan {
+            *plan = Some(stmt_cache_data.stmt.plan(self.conn));
+        }
 
         match stmt_cache_data
             .stmt
@@ -205,26 +274,7 @@ impl<C: FirebirdClient> Execute for Transaction<'_, C> {
     where
         P: IntoParams,
     {
-        let params = params.to_params();
-
-        // Get a statement from the cache
-        let mut stmt_cache_data = StmtCache::get_or_prepare(self, sql, params.named())?;
-
-        // Do not return now in case of error, because we need to return the statement to the cache
-        let res = stmt_cache_data
-            .stmt
-            .execute(self.conn, &mut self.data, params);
-
-        match res {
-            Ok(value) => {
-                StmtCache::insert_and_close(self.conn, stmt_cache_data)?;
-                Ok(value)
-            }
-            Err(error) => {
-                stmt_cache_data.stmt.close(self.conn).ok();
-                Err(error)
-            }
-        }
+        self.execute_statement(sql, params, None)
     }
 
     fn execute_returnable<P, R>(&mut self, sql: &str, params: P) -> Result<R, FbError>
@@ -246,6 +296,43 @@ impl<C: FirebirdClient> Execute for Transaction<'_, C> {
             Ok(row) => {
                 StmtCache::insert_and_close(self.conn, stmt_cache_data)?;
                 FromRow::try_from(row)
+            }
+            Err(error) => {
+                stmt_cache_data.stmt.close(self.conn).ok();
+                Err(error)
+            }
+        }
+    }
+}
+
+impl<C: FirebirdClient> Transaction<'_, C> {
+    fn execute_statement<P>(
+        &mut self,
+        sql: &str,
+        params: P,
+        plan: Option<&mut Option<PlanRead>>,
+    ) -> Result<usize, FbError>
+    where
+        P: IntoParams,
+    {
+        let params = params.to_params();
+
+        // Get a statement from the cache
+        let mut stmt_cache_data = StmtCache::get_or_prepare(self, sql, params.named())?;
+
+        if let Some(plan) = plan {
+            *plan = Some(stmt_cache_data.stmt.plan(self.conn));
+        }
+
+        // Do not return now in case of error, because we need to return the statement to the cache
+        let res = stmt_cache_data
+            .stmt
+            .execute(self.conn, &mut self.data, params);
+
+        match res {
+            Ok(value) => {
+                StmtCache::insert_and_close(self.conn, stmt_cache_data)?;
+                Ok(value)
             }
             Err(error) => {
                 stmt_cache_data.stmt.close(self.conn).ok();
