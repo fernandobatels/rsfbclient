@@ -58,31 +58,36 @@ pub struct DbInfoItem {
 /// Split a reply into its items. Stops at `isc_info_end`, `isc_info_truncated`
 /// or the first byte that cannot be read.
 pub fn parse_db_info(buffer: &[u8]) -> Vec<DbInfoItem> {
+    split_reply(buffer).0
+}
+
+/// The items of a reply and the length of the reply they came from: up to
+/// and including the end marker, or up to the first byte that cannot be read.
+fn split_reply(buffer: &[u8]) -> (Vec<DbInfoItem>, usize) {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < buffer.len() {
         let tag = buffer[i];
-        i += 1;
         if tag as u32 == ibase::isc_info_end || tag as u32 == ibase::isc_info_truncated {
-            break;
+            return (out, i + 1);
         }
         let Some(len) = buffer
-            .get(i..i + 2)
+            .get(i + 1..i + 3)
             .map(|s| u16::from_le_bytes([s[0], s[1]]) as usize)
         else {
             break;
         };
-        let end = i + 2 + len;
+        let end = i + 3 + len;
         if end > buffer.len() {
             break;
         }
         out.push(DbInfoItem {
             tag,
-            data: buffer[i + 2..end].to_vec(),
+            data: buffer[i + 3..end].to_vec(),
         });
         i = end;
     }
-    out
+    (out, i)
 }
 
 /// A little-endian integer of 1, 2, 4 or 8 bytes (`isc_portable_integer`).
@@ -141,8 +146,9 @@ pub fn health_items() -> Vec<u8> {
     ]
 }
 
-/// The decoded answer to [`health_items`]. Every field is `None` when the
-/// server did not answer that item.
+/// The answer to [`health_items`], decoded. Every field is `None` when the
+/// server did not answer that item; [`DbInfo::raw`] keeps the reply as it
+/// came, for the items this struct does not decode.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DbInfo {
     pub page_size: Option<u32>,
@@ -179,13 +185,21 @@ pub struct DbInfo {
     /// Version lines (`Firebird/Linux/AMD/Intel/x64 (access method), version
     /// "LI-V5.0.1.1469 Firebird 5.0"`).
     pub versions: Vec<String>,
+    /// The server's reply, up to and including its end marker: the
+    /// `tag, u16 LE length, value` stream the fields above were decoded from.
+    /// [`parse_db_info`] splits it into items.
+    pub raw: Vec<u8>,
 }
 
 impl DbInfo {
     /// Decode a reply to [`health_items`].
     pub fn parse(buffer: &[u8]) -> DbInfo {
-        let mut info = DbInfo::default();
-        for it in parse_db_info(buffer) {
+        let (items, len) = split_reply(buffer);
+        let mut info = DbInfo {
+            raw: buffer[..len].to_vec(),
+            ..DbInfo::default()
+        };
+        for it in items {
             let d = &it.data;
             match it.tag {
                 item::isc_info_page_size => info.page_size = Some(int_of(d) as u32),
@@ -318,6 +332,21 @@ mod tests {
         let cd = info.creation_date.expect("creation date");
         assert_eq!(cd.to_string(), "2026-10-27 09:01:33");
         assert_eq!(info.reads, None, "unasked items stay None");
+        // The raw reply is kept whole, the unknown item included.
+        assert_eq!(info.raw, b);
+        assert!(parse_db_info(&info.raw)
+            .iter()
+            .any(|it| it.tag == ibase::isc_info_error as u8));
+    }
+
+    #[test]
+    fn raw_stops_at_the_end_marker() {
+        let mut b = item(item::isc_info_page_size, &4096u32.to_le_bytes());
+        b.push(ibase::isc_info_end as u8);
+        let reply = b.len();
+        // The rest of the server's buffer is padding.
+        b.extend_from_slice(&[0; 32]);
+        assert_eq!(DbInfo::parse(&b).raw.len(), reply);
     }
 
     #[test]
@@ -328,6 +357,11 @@ mod tests {
         let info = DbInfo::parse(&b);
         assert_eq!(info.page_size, Some(4096));
         assert_eq!(info.sweep_interval, None);
+        assert_eq!(
+            info.raw.len(),
+            8,
+            "the raw reply ends at the truncation marker"
+        );
         // A length that overruns the buffer ends the parse without a panic.
         assert_eq!(parse_db_info(&[14, 9, 0, 1, 2]), vec![]);
     }
