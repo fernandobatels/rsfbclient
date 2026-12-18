@@ -32,16 +32,18 @@ mk_tests_default! {
             return Ok(());
         }
 
-        // Firebird 4+ offers ChaCha64, ChaCha and Arc4 by default.
-        let (encrypted, plugin): (bool, String) = conn
+        let (encrypted, plugin, version): (bool, String, String) = conn
             .query_first(
-                "SELECT MON$WIRE_ENCRYPTED, TRIM(MON$WIRE_CRYPT_PLUGIN) FROM MON$ATTACHMENTS \
+                "SELECT MON$WIRE_ENCRYPTED, TRIM(MON$WIRE_CRYPT_PLUGIN), \
+                        RDB$GET_CONTEXT('SYSTEM', 'ENGINE_VERSION') FROM MON$ATTACHMENTS \
                  WHERE MON$ATTACHMENT_ID = CURRENT_CONNECTION",
                 (),
             )?
             .unwrap();
         assert!(encrypted);
-        assert_eq!("ChaCha64", plugin);
+        // Firebird 4.0.0 offers ChaCha and Arc4. ChaCha64 was added in 4.0.1.
+        let expected = if version == "4.0.0" { "ChaCha" } else { "ChaCha64" };
+        assert_eq!(expected, plugin);
 
         // The ciphers stay in step over a large exchange in both directions.
         let big = "x".repeat(8_000);
