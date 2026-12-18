@@ -3,23 +3,28 @@
 //!
 //! Services API tests
 //!
-//! The Services API needs the native client and a remote server, so
-//! unlike the other test modules these are plain feature-gated tests
-//! rather than mk_tests_default! copies: there is exactly one service
-//! manager implementation per native linkage, and the pure-rust client
-//! cannot reach it at all.
+//! The Services API needs a remote server, so unlike the other test
+//! modules these are plain feature-gated tests rather than
+//! mk_tests_default! copies: they run against the native service manager
+//! when a native client is compiled in, and against the pure Rust one
+//! otherwise.
 //!
 //! Note that every path handed to a service action is a SERVER path;
 //! the tests use relative paths, which the server resolves against its
 //! own environment — the same convention the database tests use.
 
 #![cfg(all(
-    any(feature = "linking", feature = "dynamic_loading"),
+    any(
+        feature = "linking",
+        feature = "dynamic_loading",
+        feature = "pure_rust"
+    ),
     not(feature = "embedded_tests")
 ))]
 
 use crate::services::*;
 use crate::*;
+use rsfbclient_core::ibase;
 
 #[cfg(feature = "linking")]
 fn svc() -> Result<ServiceManager, FbError> {
@@ -45,6 +50,21 @@ fn svc() -> Result<ServiceManager, FbError> {
         .pass("masterkey")
         .with_dyn_load(libfbclient)
         .attach()
+}
+
+#[cfg(not(any(feature = "linking", feature = "dynamic_loading")))]
+fn svc() -> Result<ServiceManager, FbError> {
+    ServiceManager::builder()
+        .host("localhost")
+        .user("SYSDBA")
+        .pass("masterkey")
+        .pure_rust()
+        .attach()
+}
+
+#[cfg(not(any(feature = "linking", feature = "dynamic_loading")))]
+fn cbuilder() -> builders::PureRustConnectionBuilder {
+    crate::builder_pure_rust()
 }
 
 #[cfg(feature = "linking")]
@@ -262,4 +282,142 @@ fn backup_and_restore_can_filter_table_data_and_use_parallel_workers() -> Result
     }
     cbuilder().db_name(db).connect()?.drop_database()?;
     Ok(())
+}
+
+/// A database the raw-action tests can point the service manager at.
+fn scratch_db(db: &str) -> Result<(), FbError> {
+    let conn = cbuilder()
+        .db_name(db)
+        .user("SYSDBA")
+        .pass("masterkey")
+        .connect()
+        .or_else(|_| {
+            cbuilder()
+                .db_name(db)
+                .user("SYSDBA")
+                .pass("masterkey")
+                .create_database()
+        })?;
+    conn.close()
+}
+
+/// Drain an action's output through the raw query, as `gstat -se` does.
+fn raw_lines(svc: &mut ServiceManager) -> Result<Vec<String>, FbError> {
+    let mut lines = Vec::new();
+    loop {
+        let mut buffer = [0u8; 4096];
+        svc.query(&[], &[ibase::isc_info_svc_line as u8], &mut buffer)?;
+        if buffer[0] != ibase::isc_info_svc_line as u8 {
+            return Ok(lines);
+        }
+        let len = u16::from_le_bytes([buffer[1], buffer[2]]) as usize;
+        if len == 0 {
+            return Ok(lines);
+        }
+        lines.push(String::from_utf8_lossy(&buffer[3..3 + len]).into_owned());
+    }
+}
+
+/// The builder [svc] attaches with, before `attach`.
+fn svc_builder() -> ServiceManagerBuilder {
+    let mut builder = ServiceManager::builder();
+    builder.host("localhost").user("SYSDBA").pass("masterkey");
+    #[cfg(not(any(feature = "linking", feature = "dynamic_loading")))]
+    builder.pure_rust();
+    #[cfg(all(feature = "dynamic_loading", not(feature = "linking")))]
+    builder.with_dyn_load(if cfg!(target_os = "linux") {
+        "libfbclient.so"
+    } else if cfg!(target_os = "windows") {
+        "fbclient.dll"
+    } else {
+        "libfbclient.dylib"
+    });
+    builder
+}
+
+#[test]
+fn wrong_password_fails_to_attach() {
+    let result = svc_builder().pass("not-the-password").attach();
+    assert!(result.is_err(), "a wrong password must not attach");
+}
+
+#[test]
+fn raw_query_answers_the_server_version_item() -> Result<(), FbError> {
+    let mut svc = svc()?;
+    let version = svc.server_version()?;
+
+    let mut buffer = [0u8; 1024];
+    svc.query(
+        &[],
+        &[ibase::isc_info_svc_server_version as u8],
+        &mut buffer,
+    )?;
+    assert_eq!(buffer[0], ibase::isc_info_svc_server_version as u8);
+    let len = u16::from_le_bytes([buffer[1], buffer[2]]) as usize;
+    assert_eq!(String::from_utf8_lossy(&buffer[3..3 + len]), version);
+    assert_eq!(buffer[3 + len], ibase::isc_info_end as u8);
+
+    svc.detach()
+}
+
+#[test]
+fn raw_start_runs_an_action_and_query_reads_its_output() -> Result<(), FbError> {
+    let db = "test_svc_raw_stats.fdb";
+    scratch_db(db)?;
+
+    // gstat -h: the action byte, the database (2-byte length) and the
+    // options (4-byte little-endian value).
+    let mut request = vec![ibase::isc_action_svc_db_stats as u8];
+    request.push(ibase::isc_spb_dbname as u8);
+    request.extend_from_slice(&(db.len() as u16).to_le_bytes());
+    request.extend_from_slice(db.as_bytes());
+    request.push(ibase::isc_spb_options as u8);
+    request.extend_from_slice(&(ibase::isc_spb_sts_hdr_pages as u32).to_le_bytes());
+
+    let mut svc = svc()?;
+    svc.start(&request)?;
+    let lines = raw_lines(&mut svc)?;
+    assert!(
+        lines.iter().any(|line| line.contains("header page")),
+        "gstat -h output did not reach the caller: {lines:?}"
+    );
+
+    // The attachment stays usable after the action's output is drained.
+    assert!(!svc.server_version()?.is_empty());
+    svc.detach()
+}
+
+#[test]
+fn expected_db_attaches_for_that_database() -> Result<(), FbError> {
+    let db = "test_svc_expected_db.fdb";
+    scratch_db(db)?;
+    // isc_spb_expected_db is a Firebird 3 item.
+    if svc()?.server_version()?.contains("Firebird 2") {
+        return Ok(());
+    }
+
+    let mut svc = svc_builder().expected_db(db).attach()?;
+    let mut lines = 0usize;
+    svc.backup_with_output(
+        db,
+        "test_svc_expected_db.fbk",
+        SvcBackupOptions::default(),
+        |_| lines += 1,
+    )?;
+    assert!(lines > 0, "the backup ran without output");
+    svc.detach()
+}
+
+#[cfg(feature = "pure_rust")]
+#[test]
+fn pure_rust_can_be_chosen_explicitly() -> Result<(), FbError> {
+    let mut svc = ServiceManager::builder()
+        .host("localhost")
+        .user("SYSDBA")
+        .pass("masterkey")
+        .pure_rust()
+        .attach()?;
+    let version = svc.server_version()?;
+    assert!(!version.is_empty());
+    svc.detach()
 }
