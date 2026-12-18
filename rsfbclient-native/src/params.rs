@@ -126,6 +126,7 @@ enum ParamBufferData {
     Floating(Box<f64>),
 
     Timestamp(Box<ibase::ISC_TIMESTAMP>),
+    ZonedTime(Box<rsfbclient_core::ZonedTime>),
     ZonedTimestamp(Box<rsfbclient_core::ZonedTimestamp>),
 
     Null,
@@ -146,6 +147,7 @@ impl ParamBufferData {
             Int128(i) => i.as_mut() as *mut i128 as _,
             Floating(f) => &**f as *const _ as _,
             Timestamp(ts) => &**ts as *const _ as _,
+            ZonedTime(ts) => &**ts as *const _ as _,
             ZonedTimestamp(ts) => &**ts as *const _ as _,
             Null => ptr::null_mut(),
             Binary(b) => b.as_ptr() as _,
@@ -230,6 +232,7 @@ impl ParamBuffer {
                 (mem::size_of_val(&ts), Timestamp(Box::new(ts)))
             }
 
+            SqlType::ZonedTime(ts) => (mem::size_of_val(&ts), ZonedTime(Box::new(ts))),
             SqlType::ZonedTimestamp(ts) => (mem::size_of_val(&ts), ZonedTimestamp(Box::new(ts))),
             SqlType::Null => {
                 null = -1;

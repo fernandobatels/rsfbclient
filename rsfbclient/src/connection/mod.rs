@@ -73,6 +73,7 @@ pub struct ConnectionConfiguration<A> {
     attachment_conf: A,
     dialect: Dialect,
     no_db_triggers: bool,
+    exact_zoned_times: bool,
     exact_zoned_timestamps: bool,
     stmt_cache_size: usize,
     transaction_conf: TransactionConfiguration,
@@ -86,6 +87,7 @@ impl<A: Default> Default for ConnectionConfiguration<A> {
             stmt_cache_size: 20,
             transaction_conf: TransactionConfiguration::default(),
             no_db_triggers: false,
+            exact_zoned_times: false,
             exact_zoned_timestamps: false,
         }
     }
@@ -130,6 +132,9 @@ impl<C: FirebirdClient> Connection<C> {
         mut cli: C,
         conf: &ConnectionConfiguration<C::AttachmentConfig>,
     ) -> Result<Connection<C>, FbError> {
+        if conf.exact_zoned_times {
+            cli.set_exact_zoned_times()?;
+        }
         if conf.exact_zoned_timestamps {
             cli.set_exact_zoned_timestamps()?;
         }
@@ -159,6 +164,9 @@ impl<C: FirebirdClient> Connection<C> {
         conf: &ConnectionConfiguration<C::AttachmentConfig>,
         page_size: Option<u32>,
     ) -> Result<Connection<C>, FbError> {
+        if conf.exact_zoned_times {
+            cli.set_exact_zoned_times()?;
+        }
         if conf.exact_zoned_timestamps {
             cli.set_exact_zoned_timestamps()?;
         }

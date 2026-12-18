@@ -201,6 +201,13 @@ where
         self
     }
 
+    /// Return Firebird 4+ TIME WITH TIME ZONE as an exact UTC time and zone.
+    /// By default the server renders these results as text.
+    pub fn exact_zoned_times(&mut self, enabled: bool) -> &mut Self {
+        self.conn_conf.exact_zoned_times = enabled;
+        self
+    }
+
     /// Return Firebird 4+ TIMESTAMP WITH TIME ZONE as an exact UTC instant and zone.
     /// By default the server renders these results as text.
     pub fn exact_zoned_timestamps(&mut self, enabled: bool) -> &mut Self {

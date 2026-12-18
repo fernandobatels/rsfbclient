@@ -23,6 +23,7 @@ pub enum RawValue {
     Decimal(rsfbclient_core::FixedDecimal),
     Boolean(bool),
     Timestamp(NaiveDateTime),
+    ZonedTime(rsfbclient_core::ZonedTime),
     ZonedTimestamp(rsfbclient_core::ZonedTimestamp),
     /// Raw column bytes straight from the wire buffer, in the connection charset
     /// (UTF-8 for a UTF8 connection). A refcounted slice: cloning is O(1) and

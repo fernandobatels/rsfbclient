@@ -94,6 +94,7 @@ impl ColumnToVal<String> for Column {
             Decimal(value) => Ok(value.to_string()),
 
             Timestamp(ts) => Ok(ts.to_string()),
+            ZonedTime(_) => Err("Read this zoned time as ZonedTime".into()),
             ZonedTimestamp(_) => Err("Read this zoned timestamp as ZonedTimestamp".into()),
 
             Array(_) => Err("An ARRAY requires a slice read".into()),
@@ -168,6 +169,15 @@ impl ColumnToVal<i16> for Column {
     }
 }
 
+impl ColumnToVal<crate::ZonedTime> for Column {
+    fn to_val(self) -> Result<crate::ZonedTime, FbError> {
+        match self.value {
+            ZonedTime(time) => Ok(time),
+            Null => Err(err_column_null("ZonedTime")),
+            _ => Err("This column is not an exact zoned time".into()),
+        }
+    }
+}
 impl ColumnToVal<crate::ZonedTimestamp> for Column {
     fn to_val(self) -> Result<crate::ZonedTimestamp, FbError> {
         match self.value {

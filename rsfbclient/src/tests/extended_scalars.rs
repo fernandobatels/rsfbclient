@@ -4,6 +4,23 @@ mk_tests_default! {
     use rsfbclient_core::ibase;
 
     #[test]
+    fn exact_zoned_time_round_trips_across_midnight() -> Result<(), FbError> {
+        use crate::ZonedTime;
+        let mut conn = cbuilder().exact_zoned_times(true).connect()?;
+        if conn.server_engine()? < EngineVersion::V4 {
+            return Ok(());
+        }
+        let sql = "select time '01:02:03.1234 +03:00', cast(null as time with time zone) from rdb$database";
+        let (time, null): (ZonedTime, Option<ZonedTime>) = conn.query_first(sql, ())?.unwrap();
+        assert_eq!(time.utc_time, (22 * 3600 + 2 * 60 + 3) * 10000 + 1234);
+        assert_eq!(time.offset_minutes, 180);
+        assert!(null.is_none());
+        let bind = "select cast(? as time with time zone) from rdb$database";
+        assert_eq!(conn.query_first::<_, (ZonedTime,)>(bind, (time,))?, Some((time,)));
+        Ok(())
+    }
+
+    #[test]
     fn exact_zoned_timestamps_distinguish_the_repeated_local_hour() -> Result<(), FbError> {
         use crate::ZonedTimestamp;
         let mut conn = cbuilder().exact_zoned_timestamps(true).connect()?;
