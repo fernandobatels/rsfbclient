@@ -7,7 +7,8 @@
 //! * `ChaCha64`: 8-byte IV and a 64-bit block counter, so the keystream does
 //!   not wrap after 256 GiB.
 //!
-//! The counter starts at zero in both directions.
+//! The 16-byte `ChaCha` plugin data includes the initial counter after the
+//! 12-byte nonce. Without an explicit counter both directions start at zero.
 
 use sha2::{Digest, Sha256};
 
@@ -35,10 +36,16 @@ enum Nonce {
 
 impl ChaCha {
     /// Cipher for a firebird ChaCha plugin. `session_key` is the SRP session
-    /// key, `iv` the plugin-specific data the server sent (12 or 8 bytes).
+    /// key, `iv` the complete plugin-specific data sent by the server.
     pub fn for_session(session_key: &[u8], iv: &[u8]) -> Result<ChaCha, String> {
         let key: [u8; 32] = Sha256::digest(session_key).into();
-        ChaCha::new(&key, iv, 0)
+        match iv.get(12..) {
+            Some(&[a, b, c, d]) => {
+                let counter = u32::from_be_bytes([a, b, c, d]);
+                ChaCha::new(&key, &iv[..12], u64::from(counter))
+            }
+            _ => ChaCha::new(&key, iv, 0),
+        }
     }
 
     pub fn new(key: &[u8; 32], iv: &[u8], counter: u64) -> Result<ChaCha, String> {
