@@ -872,6 +872,10 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
             .collect()
     }
 
+    fn has_blob_output(&self, stmt: &Self::StmtHandle) -> bool {
+        stmt.col_buffers.iter().any(|column| column.is_blob())
+    }
+
     fn encode_text(&self, value: &str) -> Result<Vec<u8>, FbError> {
         self.charset.encode(value).map(|v| v.into_owned())
     }

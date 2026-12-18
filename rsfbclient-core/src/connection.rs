@@ -171,6 +171,12 @@ pub trait FirebirdClientSqlOps {
         Vec::new()
     }
 
+    /// Can rows from this statement contain BLOBs? Inspect local metadata only.
+    /// A metadata round trip can consume a pending fetch error.
+    fn has_blob_output(&self, _stmt: &Self::StmtHandle) -> bool {
+        true
+    }
+
     /// Encode identifiers in the attachment character set.
     fn encode_text(&self, value: &str) -> Result<Vec<u8>, FbError> {
         Ok(value.as_bytes().to_vec())

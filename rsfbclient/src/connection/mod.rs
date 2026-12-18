@@ -589,7 +589,7 @@ impl<C: FirebirdClient> Connection<C> {
             // A paused cursor can contain locators prefetched before retaining
             // the transaction. Retire it before the locator scope changes.
             if transaction.has_deferred_blobs {
-                self.close_paged_statements();
+                self.close_blob_pages();
                 transaction.has_deferred_blobs =
                     self.blob_fetch == rsfbclient_core::BlobFetchMode::Deferred;
             }

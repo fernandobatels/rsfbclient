@@ -262,6 +262,10 @@ impl ColumnBuffer {
         self.array_origin = origin;
     }
 
+    pub(crate) fn is_blob(&self) -> bool {
+        self.raw_type as u32 & !1 == ibase::SQL_BLOB
+    }
+
     pub(crate) fn column_name(&self) -> &str {
         &self.col_name
     }

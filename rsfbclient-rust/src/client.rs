@@ -611,6 +611,14 @@ impl FirebirdClientSqlOps for RustFbClient {
             .collect()
     }
 
+    fn has_blob_output(&self, stmt: &Self::StmtHandle) -> bool {
+        stmt.xsqlda.iter().any(|column| {
+            column
+                .source_sqltype
+                .is_none_or(|ty| ty & !1 == ibase::SQL_BLOB)
+        })
+    }
+
     fn encode_text(&self, value: &str) -> Result<Vec<u8>, FbError> {
         self.conn
             .as_ref()
