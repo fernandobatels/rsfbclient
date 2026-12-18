@@ -82,7 +82,12 @@ pub struct PausedPagedQuery {
 }
 
 pub(super) trait PageConnection: Send {
-    fn start_page(&mut self, sql: &str, params: Vec<SqlType>) -> Result<PausedPagedQuery, FbError>;
+    fn start_page(
+        &mut self,
+        sql: &str,
+        params: Vec<SqlType>,
+        descriptions: Option<&mut Vec<rsfbclient_core::ColumnDesc>>,
+    ) -> Result<PausedPagedQuery, FbError>;
     fn fetch_page(
         &mut self,
         cursor: &mut PausedPagedQuery,
@@ -106,8 +111,20 @@ impl<C: FirebirdClient> Connection<C> {
         sql: &str,
         params: Vec<SqlType>,
     ) -> Result<PagedQuery<'_>, FbError> {
-        let state = self.start_page(sql, params)?;
+        let state = self.start_page(sql, params, None)?;
         Ok(self.resume_paged_query(state))
+    }
+
+    /// Read output metadata before execution. Querying the statement again
+    /// after a partial fetch can consume a pending server error.
+    pub fn query_paged_described(
+        &mut self,
+        sql: &str,
+        params: Vec<crate::SqlType>,
+    ) -> Result<(PagedQuery<'_>, Vec<rsfbclient_core::ColumnDesc>), FbError> {
+        let mut columns = Vec::new();
+        let state = self.start_page(sql, params, Some(&mut columns))?;
+        Ok((self.resume_paged_query(state), columns))
     }
 
     /// Resume a cursor paused on this connection.
@@ -120,7 +137,12 @@ impl<C: FirebirdClient> Connection<C> {
 }
 
 impl<C: FirebirdClient> PageConnection for Connection<C> {
-    fn start_page(&mut self, sql: &str, params: Vec<SqlType>) -> Result<PausedPagedQuery, FbError> {
+    fn start_page(
+        &mut self,
+        sql: &str,
+        params: Vec<SqlType>,
+        descriptions: Option<&mut Vec<rsfbclient_core::ColumnDesc>>,
+    ) -> Result<PausedPagedQuery, FbError> {
         if !self.in_transaction {
             return Err("Paged queries require an explicitly active transaction".into());
         }
@@ -132,7 +154,15 @@ impl<C: FirebirdClient> PageConnection for Connection<C> {
                 statement.stmt_type,
                 StmtType::Select | StmtType::SelectForUpd
             ) {
-                statement.query(tr.conn, &mut tr.data, params)
+                let describe = if let Some(output) = descriptions {
+                    tr.conn
+                        .cli
+                        .statement_descriptors(&mut statement.handle)
+                        .map(|(_, columns)| *output = columns)
+                } else {
+                    Ok(())
+                };
+                describe.and_then(|()| statement.query(tr.conn, &mut tr.data, params))
             } else {
                 Err("Paged queries require a SELECT statement".into())
             };

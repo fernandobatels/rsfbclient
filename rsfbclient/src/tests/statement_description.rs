@@ -4,6 +4,41 @@ mk_tests_default! {
     use rsfbclient_core::ibase;
 
     #[test]
+    fn descriptors_do_not_consume_a_late_fetch_error() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().connect()?.into();
+        conn.begin_transaction()?;
+        let (mut cursor, columns) = conn.query_paged_described(
+            "EXECUTE BLOCK RETURNS (N INTEGER) AS BEGIN N=1; WHILE(N<550) DO BEGIN SUSPEND; N=N+1; END N=1/0; SUSPEND; END", vec![])?;
+        assert_eq!(cursor.fetch(500)?.0.len(),500);
+        assert_eq!(columns[0].name,"N");
+        let (rows, more) = cursor.fetch(500)?;
+        assert_eq!(rows.len(),49);
+        assert!(more);
+        assert!(matches!(cursor.check_error(),Err(FbError::Sql{code:-802,..})));
+        drop(cursor);
+        conn.rollback()
+    }
+
+    #[test]
+    fn describe_empty_cursor_before_fetch() -> Result<(), FbError> {
+        let mut conn: SimpleConnection = cbuilder().connect()?.into();
+        let sql = "SELECT D.RDB$RELATION_ID AS RID FROM RDB$RELATIONS D WHERE 1=0";
+        conn.begin_transaction()?;
+        conn.with_described_query_cursor(sql, vec![], |_, columns, cursor| {
+            assert_eq!(columns[0].name, "RID");
+            assert_eq!(columns[0].field.as_deref(), Some("RDB$RELATION_ID"));
+            assert!(cursor.fetch()?.is_none());
+            Ok(())
+        })?;
+        let (mut page, columns) = conn.query_paged_described(sql, vec![])?;
+        assert_eq!(columns[0].relation.as_deref(), Some("RDB$RELATIONS"));
+        assert!(page.fetch(1)?.0.is_empty());
+        assert_eq!(columns[0].name, "RID");
+        page.close()?;
+        conn.rollback()
+    }
+
+    #[test]
     fn prepared_description_keeps_origins_parameters_and_transaction() -> Result<(), FbError> {
         let mut conn: SimpleConnection = cbuilder().connect()?.into();
         conn.execute("RECREATE TABLE RSFB_DESCRIBE (ID INTEGER NOT NULL, TOTAL NUMERIC(18,4))", ())?;
