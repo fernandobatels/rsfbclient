@@ -24,6 +24,35 @@ mk_tests_default! {
         conn.close()
     }
 
+    #[cfg(feature = "pure_rust")]
+    #[test]
+    fn wire_crypt_uses_the_strongest_plugin_offered() -> Result<(), FbError> {
+        let mut conn: crate::SimpleConnection = cbuilder().connect()?.into();
+        if conn.server_engine()? < EngineVersion::V4 {
+            return Ok(());
+        }
+
+        // Firebird 4+ offers ChaCha64, ChaCha and Arc4 by default.
+        let (encrypted, plugin): (bool, String) = conn
+            .query_first(
+                "SELECT MON$WIRE_ENCRYPTED, TRIM(MON$WIRE_CRYPT_PLUGIN) FROM MON$ATTACHMENTS \
+                 WHERE MON$ATTACHMENT_ID = CURRENT_CONNECTION",
+                (),
+            )?
+            .unwrap();
+        assert!(encrypted);
+        assert_eq!("ChaCha64", plugin);
+
+        // The ciphers stay in step over a large exchange in both directions.
+        let big = "x".repeat(8_000);
+        let (back,): (String,) = conn
+            .query_first("SELECT CAST(? AS VARCHAR(8000)) FROM RDB$DATABASE", (big.clone(),))?
+            .unwrap();
+        assert_eq!(big, back);
+
+        Ok(())
+    }
+
     #[test]
     fn attachment_info_preserves_the_active_transaction() -> Result<(), FbError> {
         let mut conn: crate::SimpleConnection = cbuilder().connect()?.into();
