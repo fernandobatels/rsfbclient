@@ -227,13 +227,7 @@ impl RustFbClient {
         let Some(connection) = self.conn.as_ref() else {
             return Ok(false);
         };
-        let socket = match &connection.socket {
-            FbStream::Plain(socket, _) => socket.try_clone()?,
-            FbStream::Encrypted(socket) => socket.clone_socket()?,
-        };
-        // A cloned handle shares the socket, so the limits apply to both.
-        socket.set_read_timeout(timeout)?;
-        socket.set_write_timeout(timeout)?;
+        connection.socket.set_io_timeout(timeout)?;
         Ok(true)
     }
 
@@ -2814,6 +2808,17 @@ impl FbStream {
         Self::Plain(socket, Arc::new(Mutex::new(())))
     }
 
+    fn set_io_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        // On Windows a timeout set on a duplicate handle may not bound
+        // a blocking read on the original. Configure the stream doing I/O.
+        let socket = match self {
+            Self::Plain(socket, _) => socket,
+            Self::Encrypted(stream) => stream.socket(),
+        };
+        socket.set_read_timeout(timeout)?;
+        socket.set_write_timeout(timeout)
+    }
+
     /// Address of the server this stream is connected to
     fn peer_addr(&self) -> std::io::Result<SocketAddr> {
         match self {
@@ -3949,18 +3954,47 @@ mod connect_tests {
 
     #[test]
     fn a_bounded_read_on_a_silent_peer_fails_in_time() {
+        check_read_timeout(FbStream::plain);
+    }
+
+    #[test]
+    fn a_bounded_read_on_an_encrypted_stream_fails_in_time() {
+        check_read_timeout(|socket| {
+            FbStream::Encrypted(CryptStream::new(
+                socket,
+                WireCipher::Arc4(Arc4::new(b"key")),
+                16,
+            ))
+        });
+    }
+
+    fn check_read_timeout(wrap: impl FnOnce(TcpStream) -> FbStream) {
+        use std::{io::ErrorKind, sync::mpsc, thread};
+
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let socket = connect_tcp(&addr.ip().to_string(), addr.port()).unwrap();
-        let (_peer, _) = listener.accept().unwrap();
-        socket
-            .try_clone()
-            .unwrap()
-            .set_read_timeout(Some(Duration::from_millis(100)))
+        let (peer, _) = listener.accept().unwrap();
+        let mut stream = wrap(socket);
+        stream
+            .set_io_timeout(Some(Duration::from_millis(100)))
             .unwrap();
-        let started = std::time::Instant::now();
-        let mut buf = [0u8; 1];
-        assert!((&socket).read(&mut buf).is_err());
-        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let (send, recv) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let _ = send.send(stream.read(&mut [0]));
+            });
+            let result = recv.recv_timeout(Duration::from_secs(5));
+            // Unblock the reader before joining it if the timeout regresses.
+            drop(peer);
+            let err = result
+                .expect("read did not time out within 5s")
+                .unwrap_err();
+            assert!(
+                matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock),
+                "{err}"
+            );
+        });
     }
 }
