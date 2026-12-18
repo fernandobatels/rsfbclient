@@ -135,7 +135,7 @@
 //! | `CHAR`, `VARCHAR` | `String` (decoded with the connection charset) |
 //! | `BLOB SUB_TYPE TEXT` | `String` |
 //! | `BLOB SUB_TYPE BINARY` | `Vec<u8>` |
-//! | `DATE`, `TIME`, `TIMESTAMP` | `chrono::NaiveDate` / `NaiveTime` / `NaiveDateTime` |
+//! | `DATE`, `TIME`, `TIMESTAMP` | `FbTimestamp`; `chrono::NaiveDate` / `NaiveTime` / `NaiveDateTime` (`chrono` feature); `jiff::civil::Date` / `Time` / `DateTime` (`jiff` feature) |
 //! | `BOOLEAN` | `bool` (Firebird 3+) |
 //! | any nullable column | `Option<T>` |
 //!
@@ -158,6 +158,11 @@
 //! Can find the official `fbclient` native library by path at runtime, does not need the library at compiletime. Useful when you need to build in a system without a firebird client installed.
 //! ### `pure_rust`
 //! Uses a pure rust implementation of the firebird wire protocol, does not need the native library at all. Useful for cross-compilation and allow a single binary to be deployed without needing to install the firebird client.
+//! ### `chrono` (default)
+//! Read and bind `DATE`, `TIME` and `TIMESTAMP` values as `chrono::NaiveDate`, `NaiveTime` and `NaiveDateTime`.
+//! ### `jiff`
+//! Read and bind `DATE`, `TIME` and `TIMESTAMP` values as `jiff::civil::Date`, `Time` and `DateTime`.
+//! Combine with `default-features = false` for a build without `chrono`.
 
 #[cfg(test)]
 #[macro_use]
@@ -196,9 +201,9 @@ pub use crate::{
     utils::{EngineVersion, SystemInfos},
 };
 pub use rsfbclient_core::{
-    Column, ColumnDesc, ColumnToVal, Dialect, ExternalPsqlContext, FbError, FromRow, IntoParam,
-    IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics, SqlType, StatementDescription,
-    StmtPlan, StmtType, ZonedTimestamp,
+    Column, ColumnDesc, ColumnToVal, Dialect, ExternalPsqlContext, FbError, FbTimestamp, FromRow,
+    IntoParam, IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics, SqlType,
+    StatementDescription, StmtPlan, StmtType, ZonedTimestamp,
 };
 
 pub use rsfbclient_core::DatabaseIdentity;

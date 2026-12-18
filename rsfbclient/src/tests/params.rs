@@ -6,7 +6,6 @@
 
 mk_tests_default! {
     use crate::{prelude::*, FbError, SqlType, EngineVersion, SystemInfos};
-    use chrono::{NaiveDate, NaiveTime};
     use rand::{distributions::Standard, Rng};
 
     #[test]
@@ -290,7 +289,10 @@ mk_tests_default! {
     }
 
     #[test]
+    #[cfg(feature = "chrono")]
     fn dates() -> Result<(), FbError> {
+        use chrono::{NaiveDate, NaiveTime};
+
         let mut conn = cbuilder().connect()?;
 
         conn.execute("DROP TABLE PDATES", ()).ok();
@@ -301,7 +303,7 @@ mk_tests_default! {
 
         conn.execute(
             "insert into pdates (ref, a) values ('a', ?)",
-            (NaiveDate::from_ymd(2009, 8, 7),),
+            (NaiveDate::from_ymd_opt(2009, 8, 7).unwrap(),),
         )?;
         let val_exists: Option<(i16,)> = conn.query_first(
             "select 1 from pdates where ref = 'a' and a = '2009-08-07'",
@@ -311,7 +313,7 @@ mk_tests_default! {
 
         conn.execute(
             "insert into pdates (ref, b) values ('b', ?)",
-            (NaiveDate::from_ymd(2009, 8, 7).and_hms(11, 32, 25),),
+            (NaiveDate::from_ymd_opt(2009, 8, 7).unwrap().and_hms_opt(11, 32, 25).unwrap(),),
         )?;
         let val_exists: Option<(i16,)> = conn.query_first(
             "select 1 from pdates where ref = 'b' and b = '2009-08-07 11:32:25'",
@@ -321,11 +323,73 @@ mk_tests_default! {
 
         conn.execute(
             "insert into pdates (ref, c) values ('c', ?)",
-            (NaiveTime::from_hms(11, 22, 33),),
+            (NaiveTime::from_hms_opt(11, 22, 33).unwrap(),),
         )?;
         let val_exists: Option<(i16,)> = conn.query_first(
             "select 1 from pdates where ref = 'c' and c = '11:22:33'",
             (),
+        )?;
+        assert!(val_exists.is_some());
+
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "jiff")]
+    fn dates_jiff() -> Result<(), FbError> {
+        use jiff::civil::{date, time};
+
+        let mut conn = cbuilder().connect()?;
+
+        conn.execute("DROP TABLE PDATES_JIFF", ()).ok();
+        conn.execute(
+            "CREATE TABLE PDATES_JIFF (ref char(1), a date, b timestamp, c time)",
+            (),
+        )?;
+
+        conn.execute(
+            "insert into pdates_jiff (ref, a) values ('a', ?)",
+            (date(2009, 8, 7),),
+        )?;
+        let val_exists: Option<(i16,)> = conn.query_first(
+            "select 1 from pdates_jiff where ref = 'a' and a = '2009-08-07'",
+            (),
+        )?;
+        assert!(val_exists.is_some());
+
+        conn.execute(
+            "insert into pdates_jiff (ref, b) values ('b', ?)",
+            (date(2009, 8, 7).at(11, 32, 25, 0),),
+        )?;
+        let val_exists: Option<(i16,)> = conn.query_first(
+            "select 1 from pdates_jiff where ref = 'b' and b = '2009-08-07 11:32:25'",
+            (),
+        )?;
+        assert!(val_exists.is_some());
+
+        conn.execute(
+            "insert into pdates_jiff (ref, c) values ('c', ?)",
+            (time(11, 22, 33, 0),),
+        )?;
+        let val_exists: Option<(i16,)> = conn.query_first(
+            "select 1 from pdates_jiff where ref = 'c' and c = '11:22:33'",
+            (),
+        )?;
+        assert!(val_exists.is_some());
+
+        Ok(())
+    }
+
+    #[test]
+    fn dates_fb_timestamp() -> Result<(), FbError> {
+        use crate::FbTimestamp;
+
+        let mut conn = cbuilder().connect()?;
+
+        let ts = FbTimestamp::from_parts(2009, 8, 7, 11, 32, 25, 1_234).unwrap();
+        let val_exists: Option<(i16,)> = conn.query_first(
+            "select 1 from rdb$database where cast(? as timestamp) = '2009-08-07 11:32:25.1234'",
+            (ts,),
         )?;
         assert!(val_exists.is_some());
 
