@@ -435,6 +435,18 @@ impl SimpleConnection {
         }
     }
 
+    /// The database information a health check reads. See [`Connection::database_info`](crate::Connection::database_info).
+    pub fn database_info(&mut self) -> Result<rsfbclient_core::dbinfo::DbInfo, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(connection) => connection.database_info(),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(connection) => connection.database_info(),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(connection) => connection.database_info(),
+        }
+    }
+
     /// Most recent preparation duration. Cached statements and disabled timing report zero.
     pub fn last_prepare_duration(&self) -> std::time::Duration {
         match &self.inner {
