@@ -447,6 +447,28 @@ impl SimpleConnection {
         }
     }
 
+    /// Read database health information with an explicit Firebird 6+ counter scope.
+    /// See [`Connection::database_info_with_scope`](crate::Connection::database_info_with_scope).
+    pub fn database_info_with_scope(
+        &mut self,
+        scope: rsfbclient_core::dbinfo::DbInfoCounterScope,
+    ) -> Result<rsfbclient_core::dbinfo::DbInfo, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(connection) => {
+                connection.database_info_with_scope(scope)
+            }
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(connection) => {
+                connection.database_info_with_scope(scope)
+            }
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(connection) => {
+                connection.database_info_with_scope(scope)
+            }
+        }
+    }
+
     /// Most recent preparation duration. Cached statements and disabled timing report zero.
     pub fn last_prepare_duration(&self) -> std::time::Duration {
         match &self.inner {

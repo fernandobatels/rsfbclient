@@ -244,6 +244,28 @@ impl<C: FirebirdClient> Connection<C> {
         Ok(rsfbclient_core::dbinfo::DbInfo::parse(&buffer))
     }
 
+    /// Read database health information with an explicit counter scope
+    /// (`fb_info_counts_scope_att` or `fb_info_counts_scope_db`, Firebird 6+).
+    ///
+    /// Fails with a clear error if the server does not confirm the requested
+    /// scope (for example, Firebird versions prior to 6.0).
+    pub fn database_info_with_scope(
+        &mut self,
+        scope: rsfbclient_core::dbinfo::DbInfoCounterScope,
+    ) -> Result<rsfbclient_core::dbinfo::DbInfo, FbError> {
+        let mut buffer = vec![0; i16::MAX as usize];
+        self.cli.database_info(
+            &mut self.handle,
+            &rsfbclient_core::dbinfo::health_items_with_scope(scope),
+            &mut buffer,
+        )?;
+        let info = rsfbclient_core::dbinfo::DbInfo::parse(&buffer);
+        if info.counter_scope != Some(scope) {
+            return Err("Database info counter scopes require Firebird 6 or later".into());
+        }
+        Ok(info)
+    }
+
     /// Drop the current database
     pub fn drop_database(mut self) -> Result<(), FbError> {
         if let Some(cancel) = self.statement_cancel.take() {
