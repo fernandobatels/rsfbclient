@@ -17,7 +17,8 @@ use crate::{
     xsqlda::{XSqlVar, XSQLDA_DESCRIBE_VARS},
 };
 use rsfbclient_core::{
-    charset::OCTETS_CHARSET_ID, ibase, Charset, Column, Dialect, FbError, FreeStmtOp, SqlType, TrOp,
+    charset::OCTETS_CHARSET_ID, ibase, Charset, Column, CursorScroll, Dialect, FbError, FreeStmtOp,
+    SqlType, TrOp,
 };
 
 /// Buffer length to use in the connection
@@ -943,6 +944,29 @@ pub fn fetch(stmt_handle: u32, blr: &[u8], count: u32) -> Bytes {
     req.put_wire_bytes(blr);
     req.put_u32(0); // Message number
     req.put_u32(count); // Message count: request a batch of rows in a single round-trip
+
+    req.freeze()
+}
+
+/// Scrollable cursor fetch request (`op_fetch_scroll`, wire protocol 18+).
+pub fn fetch_scroll(stmt_handle: u32, blr: &[u8], scroll: CursorScroll) -> Bytes {
+    let (op, pos) = match scroll {
+        CursorScroll::Next => (0u32, 0i32),
+        CursorScroll::Prior => (1, 0),
+        CursorScroll::First => (2, 0),
+        CursorScroll::Last => (3, 0),
+        CursorScroll::Absolute(n) => (4, n),
+        CursorScroll::Relative(n) => (5, n),
+    };
+    let mut req = BytesMut::with_capacity(28 + blr.len());
+
+    req.put_u32(WireOp::FetchScroll as u32);
+    req.put_u32(stmt_handle);
+    req.put_wire_bytes(blr);
+    req.put_u32(0); // Message number
+    req.put_u32(1); // Fetch 1 row to keep server and client cursor positions aligned
+    req.put_u32(op);
+    req.put_i32(pos);
 
     req.freeze()
 }
@@ -2720,6 +2744,29 @@ mod tests {
         assert_eq!(&timed2[m..m + 4], &2_500u32.to_be_bytes());
         assert_eq!(&timed2[m + 4..m + 8], &0u32.to_be_bytes());
         assert_eq!(&timed2[m + 8..m + 12], &512u32.to_be_bytes());
+    }
+
+    #[test]
+    fn fetch_scroll_encodes_operation_and_signed_position() {
+        let blr = [1u8, 2, 3];
+        for (scroll, expected_op, expected_pos) in [
+            (CursorScroll::Next, 0u32, 0i32),
+            (CursorScroll::Prior, 1, 0),
+            (CursorScroll::First, 2, 0),
+            (CursorScroll::Last, 3, 0),
+            (CursorScroll::Absolute(5), 4, 5),
+            (CursorScroll::Relative(-3), 5, -3),
+        ] {
+            let mut pkt = fetch_scroll(42, &blr, scroll);
+            assert_eq!(pkt.get_u32().unwrap(), WireOp::FetchScroll as u32);
+            assert_eq!(pkt.get_u32().unwrap(), 42);
+            assert_eq!(pkt.get_wire_bytes().unwrap().as_ref(), &blr);
+            assert_eq!(pkt.get_u32().unwrap(), 0);
+            assert_eq!(pkt.get_u32().unwrap(), 1);
+            assert_eq!(pkt.get_u32().unwrap(), expected_op);
+            assert_eq!(pkt.get_i32().unwrap(), expected_pos);
+            assert!(pkt.is_empty());
+        }
     }
 
     #[test]

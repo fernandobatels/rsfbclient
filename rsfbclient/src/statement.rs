@@ -9,7 +9,8 @@ use crate::{
     Connection,
 };
 use rsfbclient_core::{
-    Column, FbError, FirebirdClient, FreeStmtOp, FromRow, IntoParams, NamedParams, StmtType,
+    Column, CursorScroll, FbError, FirebirdClient, FreeStmtOp, FromRow, IntoParams, NamedParams,
+    StmtType,
 };
 
 use rsfbclient_core::{ParameterDesc, SqlType};
@@ -134,6 +135,29 @@ where
             _marker: Default::default(),
         })
     }
+
+    /// Execute the current statement and open a Firebird 5+ scrollable cursor
+    /// (`CURSOR_TYPE_SCROLLABLE` / `op_fetch_scroll`, wire protocol 18+).
+    ///
+    /// Currently supported on the `pure_rust` backend; returns a clear error on
+    /// older servers or on the legacy `isc_*` native backend.
+    pub fn query_scrollable<'s, R, P>(
+        &'s mut self,
+        params: P,
+    ) -> Result<ScrollableCursor<'c, 's, R, C>, FbError>
+    where
+        R: FromRow,
+        P: IntoParams,
+    {
+        self.data
+            .query_scrollable(self.tr.conn, &mut self.tr.data, params)?;
+
+        Ok(ScrollableCursor {
+            stmt: &mut self.data,
+            tr: self.tr,
+            _marker: Default::default(),
+        })
+    }
 }
 
 impl<C> Drop for Statement<'_, '_, C>
@@ -179,6 +203,60 @@ where
 }
 
 impl<R, C> Drop for StatementFetch<'_, '_, R, C>
+where
+    C: FirebirdClient,
+{
+    fn drop(&mut self) {
+        self.stmt.close_cursor(self.tr.conn).ok();
+    }
+}
+
+/// Owned scrollable cursor for navigating a Firebird 5+ result set
+/// (`op_fetch_scroll`, wire protocol 18+). Closes the server cursor on drop.
+pub struct ScrollableCursor<'c, 's, R, C: FirebirdClient> {
+    pub(crate) stmt: &'s mut StatementData<C>,
+    pub(crate) tr: &'s mut Transaction<'c, C>,
+    _marker: std::marker::PhantomData<R>,
+}
+
+impl<'c, 's, R, C> ScrollableCursor<'c, 's, R, C>
+where
+    R: FromRow,
+    C: FirebirdClient,
+{
+    /// Move the cursor according to `scroll` and fetch that row, or `None` at BOF/EOF.
+    pub fn fetch(&mut self, scroll: CursorScroll) -> Result<Option<R>, FbError> {
+        self.stmt
+            .fetch_scroll(self.tr.conn, &mut self.tr.data, scroll)
+            .and_then(|row| row.map(FromRow::try_from).transpose())
+    }
+
+    pub fn fetch_next(&mut self) -> Result<Option<R>, FbError> {
+        self.fetch(CursorScroll::Next)
+    }
+
+    pub fn fetch_prior(&mut self) -> Result<Option<R>, FbError> {
+        self.fetch(CursorScroll::Prior)
+    }
+
+    pub fn fetch_first(&mut self) -> Result<Option<R>, FbError> {
+        self.fetch(CursorScroll::First)
+    }
+
+    pub fn fetch_last(&mut self) -> Result<Option<R>, FbError> {
+        self.fetch(CursorScroll::Last)
+    }
+
+    pub fn fetch_absolute(&mut self, position: i32) -> Result<Option<R>, FbError> {
+        self.fetch(CursorScroll::Absolute(position))
+    }
+
+    pub fn fetch_relative(&mut self, offset: i32) -> Result<Option<R>, FbError> {
+        self.fetch(CursorScroll::Relative(offset))
+    }
+}
+
+impl<R, C> Drop for ScrollableCursor<'_, '_, R, C>
 where
     C: FirebirdClient,
 {
@@ -357,6 +435,25 @@ where
             .execute_cursor(&mut conn.handle, &mut tr.handle, &mut self.handle, params)
     }
 
+    /// Execute the current statement opening a scrollable cursor (protocol 18+).
+    pub fn query_scrollable<'s, T>(
+        &'s mut self,
+        conn: &'s mut Connection<C>,
+        tr: &mut TransactionData<C>,
+        params: T,
+    ) -> Result<(), FbError>
+    where
+        T: IntoParams,
+    {
+        let params = self.bind(conn, tr, params)?;
+        conn.cli.execute_scrollable_cursor(
+            &mut conn.handle,
+            &mut tr.handle,
+            &mut self.handle,
+            params,
+        )
+    }
+
     /// Fetch for the next row, needs to be called after `query`
     pub fn fetch(
         &mut self,
@@ -366,6 +463,22 @@ where
         let mut row = conn
             .cli
             .fetch(&mut conn.handle, &mut tr.handle, &mut self.handle)?;
+        if let Some(columns) = &mut row {
+            bind_blob_scopes(columns, tr.blob_scope);
+        }
+        Ok(row)
+    }
+
+    /// Fetch a scrolled row after `query_scrollable` (protocol 18+).
+    pub fn fetch_scroll(
+        &mut self,
+        conn: &mut Connection<C>,
+        tr: &mut TransactionData<C>,
+        scroll: CursorScroll,
+    ) -> Result<Option<Vec<Column>>, FbError> {
+        let mut row =
+            conn.cli
+                .fetch_scroll(&mut conn.handle, &mut tr.handle, &mut self.handle, scroll)?;
         if let Some(columns) = &mut row {
             bind_blob_scopes(columns, tr.blob_scope);
         }

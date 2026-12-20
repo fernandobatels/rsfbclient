@@ -39,12 +39,10 @@ impl ProtocolVersion {
         (self as u32 & 0xFFFF & !0x8000) as u16
     }
 
-    /// Every version this crate can talk, oldest first. Versions 17 and 18
-    /// are deliberately not offered yet: nothing this crate sends uses their
-    /// features, and the server picks the highest *offered* version it
-    /// supports, so keeping the list <= 10 entries preserves compatibility
-    /// with pre-Firebird 6 servers (which read at most 10 offers).
-    pub const OFFERED: [ProtocolVersion; 9] = [
+    /// Every version this crate can talk, oldest first. Protocol 17 is skipped
+    /// for now so the list stays at 10 entries, preserving compatibility with
+    /// pre-Firebird 6 servers (which read at most 10 offers).
+    pub const OFFERED: [ProtocolVersion; 10] = [
         ProtocolVersion::V10,
         ProtocolVersion::V11,
         ProtocolVersion::V12,
@@ -52,10 +50,15 @@ impl ProtocolVersion {
         ProtocolVersion::V14,
         ProtocolVersion::V15,
         ProtocolVersion::V16,
+        ProtocolVersion::V18,
         ProtocolVersion::V19,
         ProtocolVersion::V20,
     ];
 }
+
+/// `IStatement::CURSOR_TYPE_SCROLLABLE`: enables `op_fetch_scroll` on
+/// protocol 18+ (`p_sqldata_cursor_flags`).
+pub const CURSOR_TYPE_SCROLLABLE: u32 = 1;
 
 #[derive(Debug, TryFromPrimitive)]
 #[repr(u8)]
@@ -153,6 +156,11 @@ pub enum WireOp {
     /// Response from execute, exec immed, insert
     SqlResponse = 78,
 
+    /// Protocol 18+: scrollable cursor fetch (`P_SQLDATA` with `p_sqldata_fetch_op`
+    /// and `p_sqldata_fetch_pos`).
+    FetchScroll = 112,
+    /// Protocol 18+: cursor info request.
+    InfoCursor = 113,
     /// Protocol 19+: a blob the server inlined ahead of the row that
     /// references it (`P_INLINE_BLOB`: tran id, blob id, blob info, data)
     InlineBlob = 114,

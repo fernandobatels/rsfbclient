@@ -14,7 +14,7 @@ use crate::{
     arc4::*,
     blr,
     chacha::ChaCha,
-    consts::{AuthPluginType, ProtocolVersion, WireOp},
+    consts::{AuthPluginType, ProtocolVersion, WireOp, CURSOR_TYPE_SCROLLABLE},
     events::*,
     raw::RawValue,
     srp::*,
@@ -746,6 +746,33 @@ impl FirebirdClientSqlOps for RustFbClient {
         self.conn
             .as_mut()
             .map(|conn| conn.execute_cursor(tr_handle, stmt_handle, &params))
+            .unwrap_or_else(err_client_not_connected)
+    }
+
+    fn execute_scrollable_cursor(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        tr_handle: &mut Self::TrHandle,
+        stmt_handle: &mut Self::StmtHandle,
+        params: Vec<SqlType>,
+    ) -> Result<(), FbError> {
+        stmt_handle.blob_fetch = self.blob_fetch;
+        self.conn
+            .as_mut()
+            .map(|conn| conn.execute_scrollable_cursor(tr_handle, stmt_handle, &params))
+            .unwrap_or_else(err_client_not_connected)
+    }
+
+    fn fetch_scroll(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        tr_handle: &mut Self::TrHandle,
+        stmt_handle: &mut Self::StmtHandle,
+        scroll: CursorScroll,
+    ) -> Result<Option<Vec<Column>>, FbError> {
+        self.conn
+            .as_mut()
+            .map(|conn| conn.fetch_scroll(tr_handle, stmt_handle, scroll))
             .unwrap_or_else(err_client_not_connected)
     }
 
@@ -1611,6 +1638,29 @@ impl FirebirdWireConnection {
         stmt_handle: &mut StmtHandleData,
         params: &[SqlType],
     ) -> Result<(), FbError> {
+        self.execute_cursor_with_flags(tr_handle, stmt_handle, params, 0)
+    }
+
+    /// Execute the prepared statement with `CURSOR_TYPE_SCROLLABLE` (protocol 18+).
+    pub fn execute_scrollable_cursor(
+        &mut self,
+        tr_handle: &mut TrHandle,
+        stmt_handle: &mut StmtHandleData,
+        params: &[SqlType],
+    ) -> Result<(), FbError> {
+        if self.version < ProtocolVersion::V18 {
+            return Err("Scrollable cursors require Firebird 5+ (protocol 18 or later)".into());
+        }
+        self.execute_cursor_with_flags(tr_handle, stmt_handle, params, CURSOR_TYPE_SCROLLABLE)
+    }
+
+    fn execute_cursor_with_flags(
+        &mut self,
+        tr_handle: &mut TrHandle,
+        stmt_handle: &mut StmtHandleData,
+        params: &[SqlType],
+        cursor_flags: u32,
+    ) -> Result<(), FbError> {
         if params.len() != stmt_handle.param_count {
             return Err(format!(
                 "Tried to execute a statement that has {} parameters while providing {}",
@@ -1637,7 +1687,7 @@ impl FirebirdWireConnection {
             &params.values,
             self.version,
             stmt_handle.timeout_ms,
-            0,
+            cursor_flags,
             match stmt_handle.blob_fetch {
                 BlobFetchMode::Eager => self.inline_blob_size,
                 BlobFetchMode::Deferred => 0,
@@ -1762,6 +1812,47 @@ impl FirebirdWireConnection {
 
     /// Requests `count` rows in one op_fetch and reads every op_fetch_response
     /// that arrives, filling `stmt_handle.prefetched`.
+    /// Fetch a single row at a scrolled position from an open scrollable cursor
+    /// (`op_fetch_scroll`, protocol 18+).
+    pub fn fetch_scroll(
+        &mut self,
+        tr_handle: &mut TrHandle,
+        stmt_handle: &mut StmtHandleData,
+        scroll: CursorScroll,
+    ) -> Result<Option<Vec<Column>>, FbError> {
+        if self.version < ProtocolVersion::V18 {
+            return Err("Scrollable cursors require Firebird 5+ (protocol 18 or later)".into());
+        }
+        stmt_handle.prefetched.clear();
+        stmt_handle.fetch_error = None;
+        stmt_handle.cursor_eof = false;
+
+        self.socket.write_all(&fetch_scroll(
+            stmt_handle.handle.0,
+            &stmt_handle.blr,
+            scroll,
+        ))?;
+        self.socket.flush()?;
+
+        if stmt_handle.has_blob {
+            self.read_batch_deferring_blobs(tr_handle, stmt_handle, 1)?;
+        } else {
+            self.read_batch_columns(stmt_handle, 1)?;
+        }
+
+        // Reaching BOF/EOF on a scrollable cursor does not permanently close it:
+        // a later scroll (e.g. First / Last / Prior) can reposition into the result set.
+        stmt_handle.cursor_eof = false;
+
+        if let Some(row) = stmt_handle.prefetched.pop_front() {
+            Ok(Some(row))
+        } else if let Some(err) = stmt_handle.fetch_error.take() {
+            Err(err)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn fetch_batch(
         &mut self,
         tr_handle: &mut TrHandle,
@@ -4188,6 +4279,112 @@ mod cursor_execution_tests {
         v20_conn
             .execute_cursor(&mut TrHandle(7), &mut stmt, &[])
             .unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn scrollable_cursor_requires_protocol_18_and_round_trips_fetch_scroll() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+
+            // 1. Expect op_execute with CURSOR_TYPE_SCROLLABLE (= 1)
+            let mut header = [0u8; 16];
+            socket.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..4], &(WireOp::Execute as u32).to_be_bytes());
+            let blr_length = u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; blr_length.div_ceil(4) * 4 + 8];
+            socket.read_exact(&mut body).unwrap();
+            let mut tail = [0u8; 12];
+            socket.read_exact(&mut tail).unwrap();
+            assert_eq!(&tail[4..8], &CURSOR_TYPE_SCROLLABLE.to_be_bytes());
+
+            let mut ok = BytesMut::new();
+            ok.put_u32(WireOp::Response as u32);
+            ok.put_u32(0);
+            ok.put_u64(0);
+            ok.put_wire_bytes(&[]);
+            ok.put_u32(ibase::isc_arg_end);
+            socket.write_all(&ok).unwrap();
+
+            // 2. Expect op_fetch_scroll(Last) -> return 1 row (42i64) + terminating count=0
+            let mut scroll_hdr = [0u8; 28];
+            socket.read_exact(&mut scroll_hdr).unwrap();
+            assert_eq!(
+                &scroll_hdr[..4],
+                &(WireOp::FetchScroll as u32).to_be_bytes()
+            );
+            assert_eq!(&scroll_hdr[20..24], &3u32.to_be_bytes()); // fetch_last
+            assert_eq!(&scroll_hdr[24..28], &0i32.to_be_bytes());
+
+            let mut row_reply = BytesMut::new();
+            row_reply.put_u32(WireOp::FetchResponse as u32);
+            row_reply.put_u32(0); // status OK
+            row_reply.put_u32(1); // 1 row
+            row_reply.put_slice(&[0, 0, 0, 0]); // null bitmap (1 col, non-null)
+            row_reply.put_i64(42);
+            row_reply.put_u32(WireOp::FetchResponse as u32);
+            row_reply.put_u32(0); // batch end
+            row_reply.put_u32(0);
+            socket.write_all(&row_reply).unwrap();
+
+            // 3. Expect op_fetch_scroll(Relative(-2)) -> return status 100 (BOF/EOF)
+            let mut scroll_hdr2 = [0u8; 28];
+            socket.read_exact(&mut scroll_hdr2).unwrap();
+            assert_eq!(&scroll_hdr2[20..24], &5u32.to_be_bytes()); // fetch_relative
+            assert_eq!(&scroll_hdr2[24..28], &(-2i32).to_be_bytes());
+
+            let mut eof_reply = BytesMut::new();
+            eof_reply.put_u32(WireOp::FetchResponse as u32);
+            eof_reply.put_u32(100); // BOF / EOF
+            eof_reply.put_u32(0);
+            socket.write_all(&eof_reply).unwrap();
+        });
+
+        let socket = TcpStream::connect(address).unwrap();
+        let mut stmt = StmtHandleData {
+            handle: StmtHandle(23),
+            xsqlda: vec![XSqlVar {
+                sqltype: ibase::SQL_INT64 as i16 + 1,
+                data_length: 8,
+                alias_name: "N".into(),
+                ..Default::default()
+            }],
+            blr: Bytes::new(),
+            param_count: 0,
+            prefetched: VecDeque::new(),
+            cursor_eof: false,
+            fetch_error: None,
+            has_blob: false,
+            blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
+        };
+
+        let mut v16_conn = FirebirdWireConnection::test_over_socket(
+            socket.try_clone().unwrap(),
+            ProtocolVersion::V16,
+        );
+        assert!(v16_conn
+            .execute_scrollable_cursor(&mut TrHandle(7), &mut stmt, &[])
+            .is_err());
+        assert!(v16_conn
+            .fetch_scroll(&mut TrHandle(7), &mut stmt, CursorScroll::Last)
+            .is_err());
+
+        let mut v20_conn = FirebirdWireConnection::test_over_socket(socket, ProtocolVersion::V20);
+        v20_conn
+            .execute_scrollable_cursor(&mut TrHandle(7), &mut stmt, &[])
+            .unwrap();
+        let row = v20_conn
+            .fetch_scroll(&mut TrHandle(7), &mut stmt, CursorScroll::Last)
+            .unwrap()
+            .expect("last row");
+        assert!(matches!(row[0].value, SqlType::Integer(42)));
+        let none = v20_conn
+            .fetch_scroll(&mut TrHandle(7), &mut stmt, CursorScroll::Relative(-2))
+            .unwrap();
+        assert!(none.is_none());
         server.join().unwrap();
     }
 }

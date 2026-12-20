@@ -285,6 +285,39 @@ pub trait FirebirdClientSqlOps {
             .map(|_| ())
     }
 
+    /// Open a scrollable result cursor (`CURSOR_TYPE_SCROLLABLE`, Firebird 5+ /
+    /// wire protocol 18+).
+    ///
+    /// Supported on the `pure_rust` backend; returns a clear error on older
+    /// protocols or on the legacy `isc_*` native backend.
+    fn execute_scrollable_cursor(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        _tr_handle: &mut Self::TrHandle,
+        _stmt_handle: &mut Self::StmtHandle,
+        _params: Vec<SqlType>,
+    ) -> Result<(), FbError> {
+        Err(
+            "Scrollable cursors require the pure_rust client with Firebird 5+ (protocol 18 or later)"
+                .into(),
+        )
+    }
+
+    /// Fetch a row at a scrolled position from an open scrollable cursor
+    /// (`op_fetch_scroll`, Firebird 5+ / wire protocol 18+).
+    fn fetch_scroll(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        _tr_handle: &mut Self::TrHandle,
+        _stmt_handle: &mut Self::StmtHandle,
+        _scroll: CursorScroll,
+    ) -> Result<Option<Vec<Column>>, FbError> {
+        Err(
+            "Scrollable cursors require the pure_rust client with Firebird 5+ (protocol 18 or later)"
+                .into(),
+        )
+    }
+
     /// Execute the prepared statement
     /// with input and output parameters.
     ///
@@ -350,6 +383,25 @@ impl FromStr for Dialect {
 pub enum FreeStmtOp {
     Close = ibase::DSQL_close as u8,
     Drop = ibase::DSQL_drop as u8,
+}
+
+/// Cursor movement for Firebird 5+ scrollable cursors (`op_fetch_scroll`,
+/// wire protocol 18+).
+#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+pub enum CursorScroll {
+    /// Move forward by one row (`fetch_next`).
+    Next,
+    /// Move backward by one row (`fetch_prior`).
+    Prior,
+    /// Move to the first row (`fetch_first`).
+    First,
+    /// Move to the last row (`fetch_last`).
+    Last,
+    /// Move to a 1-based absolute row position (`fetch_absolute`; negative
+    /// counts backward from the end).
+    Absolute(i32),
+    /// Move by a signed offset relative to the current row (`fetch_relative`).
+    Relative(i32),
 }
 
 #[repr(u8)]
