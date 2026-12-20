@@ -795,12 +795,18 @@ pub fn free_statement(stmt_handle: u32, op: FreeStmtOp) -> Bytes {
 /// (`P_SQLDATA` in protocol.cpp): a server at protocol >= 16 *blocks* reading
 /// them, and one below rejects them, so they must follow the negotiated
 /// version exactly.
-fn put_execute_tail(req: &mut BytesMut, version: ProtocolVersion, inline_blob_size: u32) {
+fn put_execute_tail(
+    req: &mut BytesMut,
+    version: ProtocolVersion,
+    timeout_ms: u32,
+    cursor_flags: u32,
+    inline_blob_size: u32,
+) {
     if version >= ProtocolVersion::V16 {
-        req.put_u32(0); // p_sqldata_timeout: 0 = no statement timeout
+        req.put_u32(timeout_ms); // p_sqldata_timeout (ms, 0 = session default)
     }
     if version >= ProtocolVersion::V18 {
-        req.put_u32(0); // p_sqldata_cursor_flags: none (no scrollable cursor)
+        req.put_u32(cursor_flags); // p_sqldata_cursor_flags
     }
     if version >= ProtocolVersion::V19 {
         // p_sqldata_inline_blob_size: blobs up to this many bytes (data plus
@@ -820,6 +826,29 @@ pub fn execute(
     version: ProtocolVersion,
     inline_blob_size: u32,
 ) -> Bytes {
+    execute_with_options(
+        tr_handle,
+        stmt_handle,
+        input_blr,
+        input_data,
+        version,
+        0,
+        0,
+        inline_blob_size,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_with_options(
+    tr_handle: u32,
+    stmt_handle: u32,
+    input_blr: &[u8],
+    input_data: &[u8],
+    version: ProtocolVersion,
+    timeout_ms: u32,
+    cursor_flags: u32,
+    inline_blob_size: u32,
+) -> Bytes {
     let mut req = BytesMut::with_capacity(48 + input_blr.len() + input_data.len());
 
     req.put_u32(WireOp::Execute as u32);
@@ -832,7 +861,13 @@ pub fn execute(
 
     req.put_slice(input_data);
 
-    put_execute_tail(&mut req, version, inline_blob_size);
+    put_execute_tail(
+        &mut req,
+        version,
+        timeout_ms,
+        cursor_flags,
+        inline_blob_size,
+    );
 
     req.freeze()
 }
@@ -845,6 +880,31 @@ pub fn execute2(
     input_data: &[u8],
     output_blr: &[u8],
     version: ProtocolVersion,
+    inline_blob_size: u32,
+) -> Bytes {
+    execute2_with_options(
+        tr_handle,
+        stmt_handle,
+        input_blr,
+        input_data,
+        output_blr,
+        version,
+        0,
+        0,
+        inline_blob_size,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute2_with_options(
+    tr_handle: u32,
+    stmt_handle: u32,
+    input_blr: &[u8],
+    input_data: &[u8],
+    output_blr: &[u8],
+    version: ProtocolVersion,
+    timeout_ms: u32,
+    cursor_flags: u32,
     inline_blob_size: u32,
 ) -> Bytes {
     let mut req =
@@ -863,7 +923,13 @@ pub fn execute2(
     req.put_wire_bytes(output_blr);
     req.put_u32(0); // Output message number
 
-    put_execute_tail(&mut req, version, inline_blob_size);
+    put_execute_tail(
+        &mut req,
+        version,
+        timeout_ms,
+        cursor_flags,
+        inline_blob_size,
+    );
 
     req.freeze()
 }
@@ -2642,6 +2708,18 @@ mod tests {
         let off = execute(1, 2, &blr, &data, ProtocolVersion::V19, 0);
         assert_eq!(off.len(), n + 12);
         assert_eq!(&off[n + 8..], &[0, 0, 0, 0]);
+
+        // Statement timeout (p_sqldata_timeout) is encoded at protocol 16+.
+        let timed = execute_with_options(1, 2, &blr, &data, ProtocolVersion::V16, 5_000, 0, 0);
+        assert_eq!(&timed[..n], &base[..]);
+        assert_eq!(&timed[n..], &5_000u32.to_be_bytes());
+
+        let timed2 =
+            execute2_with_options(1, 2, &blr, &data, &blr, ProtocolVersion::V20, 2_500, 0, 512);
+        assert_eq!(&timed2[..m], &base2[..]);
+        assert_eq!(&timed2[m..m + 4], &2_500u32.to_be_bytes());
+        assert_eq!(&timed2[m + 4..m + 8], &0u32.to_be_bytes());
+        assert_eq!(&timed2[m + 8..m + 12], &512u32.to_be_bytes());
     }
 
     #[test]

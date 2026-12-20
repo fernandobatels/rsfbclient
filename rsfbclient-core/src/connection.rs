@@ -168,6 +168,23 @@ pub trait FirebirdClientSqlOps {
         Err("This client does not expose prepared statement metadata".into())
     }
 
+    /// Set a per-statement execution timeout in milliseconds (`p_sqldata_timeout`,
+    /// wire protocol 16 / Firebird 4+). Passing `0` clears the override so the
+    /// session default applies.
+    ///
+    /// Supported on the `pure_rust` backend; the legacy `isc_*` native C API
+    /// does not expose a per-statement timeout parameter.
+    fn set_statement_timeout(
+        &mut self,
+        _statement: &mut Self::StmtHandle,
+        _timeout_ms: u32,
+    ) -> Result<(), FbError> {
+        Err(
+            "Per-statement execution timeouts require the pure_rust client with Firebird 4+ (protocol 16); use SET STATEMENT TIMEOUT SQL for session-level timeouts"
+                .into(),
+        )
+    }
+
     /// The access plan the server chose for a prepared statement (see
     /// [`crate::StmtPlan`]): the legacy one-line `PLAN` and, on Firebird 3+,
     /// the explained tree. One info round trip; the statement is not executed.

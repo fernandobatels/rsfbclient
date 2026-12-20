@@ -211,6 +211,8 @@ pub struct StmtHandleData {
     /// buffer and the per-column move loop.
     has_blob: bool,
     blob_fetch: BlobFetchMode,
+    /// Per-statement execution timeout in milliseconds (protocol 16+, 0 = session default).
+    timeout_ms: u32,
 }
 
 impl RustFbClient {
@@ -677,6 +679,18 @@ impl FirebirdClientSqlOps for RustFbClient {
             conn.socket.flush()?;
             Ok(conn.read_response()?.data.to_vec())
         })
+    }
+
+    fn set_statement_timeout(
+        &mut self,
+        statement: &mut Self::StmtHandle,
+        timeout_ms: u32,
+    ) -> Result<(), FbError> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| FbError::from("Client is not connected"))?;
+        conn.set_statement_timeout(statement, timeout_ms)
     }
 
     fn statement_plan(
@@ -1550,8 +1564,26 @@ impl FirebirdWireConnection {
                 fetch_error: None,
                 has_blob,
                 blob_fetch: BlobFetchMode::Eager,
+                timeout_ms: 0,
             },
         ))
+    }
+
+    /// Configure a per-statement execution timeout in milliseconds (`p_sqldata_timeout`).
+    /// Requires wire protocol 16+ (Firebird 4+); passing `0` clears the override.
+    pub fn set_statement_timeout(
+        &mut self,
+        stmt_handle: &mut StmtHandleData,
+        timeout_ms: u32,
+    ) -> Result<(), FbError> {
+        if timeout_ms > 0 && self.version < ProtocolVersion::V16 {
+            return Err(
+                "Per-statement execution timeouts require Firebird 4+ (protocol 16 or later)"
+                    .into(),
+            );
+        }
+        stmt_handle.timeout_ms = timeout_ms;
+        Ok(())
     }
 
     /// Closes or drops a statement
@@ -1598,12 +1630,14 @@ impl FirebirdWireConnection {
         // Execute
         let params = blr::params_to_blr(self, tr_handle, params)?;
 
-        self.socket.write_all(&execute(
+        self.socket.write_all(&execute_with_options(
             tr_handle.0,
             stmt_handle.handle.0,
             &params.blr,
             &params.values,
             self.version,
+            stmt_handle.timeout_ms,
+            0,
             match stmt_handle.blob_fetch {
                 BlobFetchMode::Eager => self.inline_blob_size,
                 BlobFetchMode::Deferred => 0,
@@ -1661,13 +1695,15 @@ impl FirebirdWireConnection {
 
         let params = blr::params_to_blr(self, tr_handle, params)?;
 
-        self.socket.write_all(&execute2(
+        self.socket.write_all(&execute2_with_options(
             tr_handle.0,
             stmt_handle.handle.0,
             &params.blr,
             &params.values,
             &stmt_handle.blr,
             self.version,
+            stmt_handle.timeout_ms,
+            0,
             match stmt_handle.blob_fetch {
                 BlobFetchMode::Eager => self.inline_blob_size,
                 BlobFetchMode::Deferred => 0,
@@ -3690,6 +3726,7 @@ mod pipeline_tests {
             cursor_eof: false,
             has_blob: true,
             blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
         }
     }
 
@@ -4085,6 +4122,7 @@ mod cursor_execution_tests {
                 fetch_error: Some("previous fetch failed".into()),
                 has_blob: false,
                 blob_fetch: BlobFetchMode::Eager,
+                timeout_ms: 0,
             };
             let result = conn.execute_cursor(&mut TrHandle(7), &mut stmt, &[]);
             assert_eq!(result.is_err(), fail);
@@ -4100,6 +4138,57 @@ mod cursor_execution_tests {
             conn.free_statement(&mut stmt, FreeStmtOp::Close).unwrap();
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn statement_timeout_requires_protocol_16_and_sends_milliseconds() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut header = [0u8; 16];
+            socket.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..4], &(WireOp::Execute as u32).to_be_bytes());
+            let blr_length = u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; blr_length.div_ceil(4) * 4 + 8];
+            socket.read_exact(&mut body).unwrap();
+            let mut tail = [0u8; 12];
+            socket.read_exact(&mut tail).unwrap();
+            assert_eq!(&tail[0..4], &1_500u32.to_be_bytes());
+            let mut status = BytesMut::new();
+            status.put_u32(WireOp::Response as u32);
+            status.put_u32(0);
+            status.put_u64(0);
+            status.put_wire_bytes(&[]);
+            status.put_u32(ibase::isc_arg_end);
+            socket.write_all(&status).unwrap();
+        });
+
+        let socket = TcpStream::connect(address).unwrap();
+        let mut v13_conn = FirebirdWireConnection::test_over_socket(
+            socket.try_clone().unwrap(),
+            ProtocolVersion::V13,
+        );
+        let mut stmt = StmtHandleData {
+            handle: StmtHandle(23),
+            xsqlda: vec![],
+            blr: Bytes::new(),
+            param_count: 0,
+            prefetched: VecDeque::new(),
+            cursor_eof: false,
+            fetch_error: None,
+            has_blob: false,
+            blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
+        };
+        assert!(v13_conn.set_statement_timeout(&mut stmt, 1_500).is_err());
+
+        let mut v20_conn = FirebirdWireConnection::test_over_socket(socket, ProtocolVersion::V20);
+        v20_conn.set_statement_timeout(&mut stmt, 1_500).unwrap();
+        v20_conn
+            .execute_cursor(&mut TrHandle(7), &mut stmt, &[])
+            .unwrap();
+        server.join().unwrap();
     }
 }
 
