@@ -115,6 +115,10 @@ pub fn connect(
         uid.put_u8(wire_crypt.len() as u8);
         uid.put(wire_crypt.as_bytes());
 
+        uid.put_u8(Cnct::AsymmCrypt as u8);
+        uid.put_u8(4);
+        uid.put_slice(&1u32.to_le_bytes());
+
         // System username
         uid.put_u8(Cnct::User as u8);
         uid.put_u8(username.len() as u8);
@@ -2553,6 +2557,21 @@ mod tests {
         assert!(ProtocolVersion::V20 > ProtocolVersion::V19);
         assert!(ProtocolVersion::V19 > ProtocolVersion::V16);
         assert!(ProtocolVersion::V16 > ProtocolVersion::V13);
+    }
+
+    #[test]
+    fn connect_advertises_asymmetric_wire_crypt_support() {
+        let pkt = connect(
+            WireOp::Attach,
+            "test.fdb",
+            "SYSDBA",
+            "user",
+            "host",
+            &[1; 32],
+            20,
+        );
+        let expected = [Cnct::AsymmCrypt as u8, 4, 1, 0, 0, 0];
+        assert!(pkt.windows(expected.len()).any(|w| w == expected));
     }
 
     /// P_SQLST (protocol.cpp): protocol 20 (`PROTOCOL_PREPARE_FLAG`) adds a

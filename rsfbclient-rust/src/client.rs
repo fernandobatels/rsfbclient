@@ -2711,16 +2711,17 @@ where
     let resp = read_response(&mut socket, buff, pending, &mut 0)?;
 
     // Enable wire encryption, with the strongest plugin the server offers
-    let (plugin, cipher) = choose_wire_cipher(&resp.data, &verifier.get_key())?;
+    let (plugin, read_cipher, write_cipher) = choose_wire_cipher(&resp.data, &verifier.get_key())?;
     socket.write_all(&crypt(plugin, "Symmetric"))?;
     socket.flush()?;
 
-    socket = FbStream::Encrypted(CryptStream::new(
+    socket = FbStream::Encrypted(CryptStream::new_directional(
         match socket {
             FbStream::Plain(s, _) => s,
             _ => unreachable!("Stream was already encrypted!"),
         },
-        cipher,
+        read_cipher,
+        write_cipher,
         buff.len(),
     ));
 
@@ -2729,19 +2730,39 @@ where
     Ok(socket)
 }
 
-/// Picks the wire crypt plugin from the server's answer to `op_cont_auth`.
+/// Derive directional keys for Firebird 6 asymmetric wire encryption
+/// (`InternalCryptKey::makeAsymmetric(false)` in `src/remote/remote.cpp`):
+/// returns `(decrypt_key, encrypt_key)` = `(SHA256("ClientDirection" || key),
+/// SHA256("ServerDirection" || key))`.
+fn asymmetric_client_keys(session_key: &[u8]) -> ([u8; 32], [u8; 32]) {
+    use sha2::{Digest, Sha256};
+
+    let derive = |salt: &[u8]| -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(salt);
+        hasher.update(session_key);
+        hasher.finalize().into()
+    };
+
+    (derive(b"ClientDirection"), derive(b"ServerDirection"))
+}
+
+/// Picks the wire crypt plugin from the server's answer to `op_cont_auth`,
+/// returning `(plugin_name, read_cipher, write_cipher)`.
 ///
 /// `keys` is a list of `[tag: u8][len: u8][value]` items: tag 1 lists the
-/// plugins the server accepts (space separated) and tag 3 carries
-/// plugin-specific data as `name\0data` (the IV of the ChaCha plugins).
+/// plugins the server accepts (space separated), tag 3 carries
+/// plugin-specific data as `name\0data` (the IV of the ChaCha plugins), and
+/// tag 4 (`TAG_ASYMMETRIC`, Firebird 6+) signals directional keys.
 /// The order follows fbclient's default `WireCryptPlugin`: ChaCha64, ChaCha,
 /// Arc4. An older server that sends no list is answered with Arc4, as before.
 fn choose_wire_cipher(
     keys: &[u8],
     session_key: &[u8],
-) -> Result<(&'static str, WireCipher), FbError> {
+) -> Result<(&'static str, WireCipher, WireCipher), FbError> {
     let mut known: Option<Vec<&[u8]>> = None;
     let mut specific: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut asymmetric = false;
 
     let mut rest = keys;
     while rest.len() >= 2 {
@@ -2758,6 +2779,7 @@ fn choose_wire_cipher(
                     specific.push((&value[..nul], &value[nul + 1..]));
                 }
             }
+            4 => asymmetric = true,
             _ => {}
         }
     }
@@ -2773,16 +2795,31 @@ fn choose_wire_cipher(
             .map(|(_, data)| *data)
     };
 
+    let asymm_keys = asymmetric.then(|| asymmetric_client_keys(session_key));
+    let (read_key, write_key): (&[u8], &[u8]) = match &asymm_keys {
+        Some((read_k, write_k)) => (read_k.as_slice(), write_k.as_slice()),
+        None => (session_key, session_key),
+    };
+
     for (name, iv_len) in [("ChaCha64", 8), ("ChaCha", 16), ("ChaCha", 12)] {
         if offered(name) {
             if let Some(iv) = iv(name).filter(|iv| iv.len() >= iv_len) {
-                let cipher = ChaCha::for_session(session_key, &iv[..iv_len])?;
-                return Ok((name, WireCipher::ChaCha(cipher)));
+                let read_cipher = ChaCha::for_session(read_key, &iv[..iv_len])?;
+                let write_cipher = ChaCha::for_session(write_key, &iv[..iv_len])?;
+                return Ok((
+                    name,
+                    WireCipher::ChaCha(read_cipher),
+                    WireCipher::ChaCha(write_cipher),
+                ));
             }
         }
     }
     if offered("Arc4") {
-        return Ok(("Arc4", WireCipher::Arc4(Arc4::new(session_key))));
+        return Ok((
+            "Arc4",
+            WireCipher::Arc4(Arc4::new(read_key)),
+            WireCipher::Arc4(Arc4::new(write_key)),
+        ));
     }
 
     Err(format!(
@@ -2823,7 +2860,7 @@ fn test_choose_wire_cipher() {
     // Starting at block one must give the second block of the same stream.
     let mut keys = item(1, b"ChaCha Arc4");
     keys.extend(item(3, b"ChaCha\0abcdefghijkl\x00\x00\x00\x01"));
-    let (_, WireCipher::ChaCha(mut cipher)) = choose_wire_cipher(&keys, key).unwrap() else {
+    let (_, WireCipher::ChaCha(mut cipher), _) = choose_wire_cipher(&keys, key).unwrap() else {
         panic!("expected ChaCha");
     };
     let mut actual = [0; 64];
@@ -2843,6 +2880,42 @@ fn test_choose_wire_cipher() {
 
     // Nothing we can speak
     assert!(choose_wire_cipher(&item(1, b"Custom"), key).is_err());
+
+    // Firebird 6 TAG_ASYMMETRIC (tag 4): read uses SHA256("ClientDirection" || key),
+    // write uses SHA256("ServerDirection" || key), producing distinct streams.
+    let iv = b"\x01\x02\x03\x04\x05\x06\x07\x08";
+    let mut asymm = item(0, b"Symmetric");
+    asymm.extend(item(1, b"ChaCha64 Arc4"));
+    asymm.extend(item(4, &1u32.to_le_bytes()));
+    let mut iv_data = b"ChaCha64\0".to_vec();
+    iv_data.extend_from_slice(iv);
+    asymm.extend(item(3, &iv_data));
+
+    let (plugin, WireCipher::ChaCha(mut read_c), WireCipher::ChaCha(mut write_c)) =
+        choose_wire_cipher(&asymm, key).unwrap()
+    else {
+        panic!("expected ChaCha64");
+    };
+    assert_eq!(plugin, "ChaCha64");
+
+    let (expected_read_key, expected_write_key) = asymmetric_client_keys(key);
+    assert_ne!(expected_read_key, expected_write_key);
+
+    let mut read_out = [0u8; 32];
+    let mut write_out = [0u8; 32];
+    read_c.process(&[0; 32], &mut read_out);
+    write_c.process(&[0; 32], &mut write_out);
+    assert_ne!(read_out, write_out);
+
+    // Server encrypts with ClientDirection (client reads) and decrypts with ServerDirection (client writes).
+    let mut server_encrypt = ChaCha::for_session(&expected_read_key, iv).unwrap();
+    let mut server_decrypt = ChaCha::for_session(&expected_write_key, iv).unwrap();
+    let mut from_server = [0u8; 32];
+    let mut to_server = [0u8; 32];
+    server_encrypt.process(&[0; 32], &mut from_server);
+    server_decrypt.process(&[0; 32], &mut to_server);
+    assert_eq!(read_out, from_server);
+    assert_eq!(write_out, to_server);
 }
 
 /// Normalizes the username to uppercase, unless it is encased by `"`

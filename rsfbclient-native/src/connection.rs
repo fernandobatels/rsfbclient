@@ -209,6 +209,8 @@ pub enum WireCrypt {
     Disabled,
     Enabled,
     Required,
+    /// Firebird 6+ directional wire encryption (`WireCrypt = Asymmetric`).
+    Asymmetric,
 }
 
 impl WireCrypt {
@@ -217,6 +219,7 @@ impl WireCrypt {
             Self::Disabled => "Disabled",
             Self::Enabled => "Enabled",
             Self::Required => "Required",
+            Self::Asymmetric => "Asymmetric",
         }
     }
 }
