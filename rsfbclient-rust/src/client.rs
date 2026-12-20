@@ -776,6 +776,20 @@ impl FirebirdClientSqlOps for RustFbClient {
             .unwrap_or_else(err_client_not_connected)
     }
 
+    fn execute_batch(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        tr_handle: &mut Self::TrHandle,
+        stmt_handle: &mut Self::StmtHandle,
+        rows: Vec<Vec<SqlType>>,
+        options: BatchOptions,
+    ) -> Result<BatchCompletionState, FbError> {
+        self.conn
+            .as_mut()
+            .map(|conn| conn.execute_batch(tr_handle, stmt_handle, &rows, options))
+            .unwrap_or_else(err_client_not_connected)
+    }
+
     fn execute2(
         &mut self,
         _db_handle: &mut Self::DbHandle,
@@ -1698,6 +1712,91 @@ impl FirebirdWireConnection {
         self.read_response()?;
 
         Ok(())
+    }
+
+    /// Execute a prepared DML statement against multiple parameter rows using
+    /// Firebird 4+ batch operations (`op_batch_create` / `op_batch_msg` /
+    /// `op_batch_exec` / `op_batch_rls`, wire protocol 17+).
+    pub fn execute_batch(
+        &mut self,
+        tr_handle: &mut TrHandle,
+        stmt_handle: &mut StmtHandleData,
+        rows: &[Vec<SqlType>],
+        options: BatchOptions,
+    ) -> Result<BatchCompletionState, FbError> {
+        if self.version < ProtocolVersion::V17 {
+            return Err("Batch execution requires Firebird 4+ (protocol 17 or later)".into());
+        }
+        if rows.is_empty() {
+            return Ok(BatchCompletionState::default());
+        }
+        for (idx, row) in rows.iter().enumerate() {
+            if row.len() != stmt_handle.param_count {
+                return Err(format!(
+                    "Batch row {idx} has {} parameters while the statement expects {}",
+                    row.len(),
+                    stmt_handle.param_count
+                )
+                .into());
+            }
+        }
+
+        let encoded = blr::batch_params_to_blr(self, tr_handle, rows)?;
+        let pb = options.parameter_buffer();
+
+        // Create batch (lazy) and sync to verify it opened before streaming messages.
+        self.socket
+            .write_all(&batch_create(stmt_handle.handle.0, &encoded.blr, 0, &pb))?;
+        self.lazy_count += 1;
+        self.socket.write_all(&batch_sync())?;
+        self.socket.flush()?;
+        self.read_response()?;
+
+        // Send messages (lazy) and execute in one round-trip.
+        let exec_result = (|| -> Result<BatchCompletionState, FbError> {
+            self.socket.write_all(&batch_msg(
+                stmt_handle.handle.0,
+                rows.len() as u32,
+                &encoded.values,
+            ))?;
+            self.lazy_count += 1;
+            self.socket
+                .write_all(&batch_exec(stmt_handle.handle.0, tr_handle.0))?;
+            self.socket.flush()?;
+
+            read_with(
+                &mut self.socket,
+                &mut self.buff,
+                &mut self.pending,
+                &mut self.lazy_count,
+                |resp, lazy_count| {
+                    let op_code = skip_lazy_responses(resp, lazy_count)?;
+                    if op_code == WireOp::BatchCs as u32 {
+                        parse_batch_cs(resp)
+                    } else if op_code == WireOp::Response as u32 {
+                        parse_response(resp)?;
+                        Err("Unexpected op_response after op_batch_exec".into())
+                    } else {
+                        err_conn_rejected(op_code)
+                    }
+                },
+            )
+        })();
+
+        // Always release the server-side batch handle (lazy response).
+        let rls_result = self
+            .socket
+            .write_all(&batch_rls(stmt_handle.handle.0))
+            .and_then(|()| self.socket.flush());
+        if rls_result.is_ok() {
+            self.lazy_count += 1;
+        }
+
+        match (exec_result, rls_result) {
+            (Ok(cs), Ok(())) => Ok(cs),
+            (Err(err), _) => Err(err),
+            (Ok(_), Err(io_err)) => Err(io_err.into()),
+        }
     }
 
     /// Execute and request the affected-row count for non-cursor callers.
@@ -3067,7 +3166,7 @@ pub struct DbHandle(u32);
 
 #[derive(Debug, Clone, Copy)]
 /// A transaction handle
-pub struct TrHandle(u32);
+pub struct TrHandle(pub(crate) u32);
 
 #[derive(Debug, Clone, Copy)]
 /// A service manager attachment handle
@@ -4385,6 +4484,112 @@ mod cursor_execution_tests {
             .fetch_scroll(&mut TrHandle(7), &mut stmt, CursorScroll::Relative(-2))
             .unwrap();
         assert!(none.is_none());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn batch_execution_requires_protocol_17_and_completes_full_lifecycle() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+
+            let mut ok = BytesMut::new();
+            ok.put_u32(WireOp::Response as u32);
+            ok.put_u32(0);
+            ok.put_u64(0);
+            ok.put_wire_bytes(&[]);
+            ok.put_u32(ibase::isc_arg_end);
+
+            // 1. Read op_batch_create
+            let mut hdr = [0u8; 8];
+            socket.read_exact(&mut hdr).unwrap();
+            assert_eq!(&hdr[..4], &(WireOp::BatchCreate as u32).to_be_bytes());
+            let mut len_buf = [0u8; 4];
+            socket.read_exact(&mut len_buf).unwrap();
+            let blr_len = u32::from_be_bytes(len_buf) as usize;
+            let mut skip = vec![0u8; blr_len.div_ceil(4) * 4 + 4]; // blr + msglen
+            socket.read_exact(&mut skip).unwrap();
+            socket.read_exact(&mut len_buf).unwrap();
+            let pb_len = u32::from_be_bytes(len_buf) as usize;
+            let mut pb = vec![0u8; pb_len.div_ceil(4) * 4];
+            socket.read_exact(&mut pb).unwrap();
+
+            // 2. Read op_batch_sync -> answer lazy create ok + sync ok
+            let mut sync_op = [0u8; 4];
+            socket.read_exact(&mut sync_op).unwrap();
+            assert_eq!(&sync_op, &(WireOp::BatchSync as u32).to_be_bytes());
+            socket.write_all(&ok).unwrap();
+            socket.write_all(&ok).unwrap();
+
+            // 3. Read op_batch_msg (2 rows of 1 INT64 = 2 * (4 bitmap + 8 int64) = 24 bytes)
+            let mut msg_hdr = [0u8; 12];
+            socket.read_exact(&mut msg_hdr).unwrap();
+            assert_eq!(&msg_hdr[..4], &(WireOp::BatchMsg as u32).to_be_bytes());
+            assert_eq!(&msg_hdr[8..12], &2u32.to_be_bytes());
+            let mut msg_data = [0u8; 24];
+            socket.read_exact(&mut msg_data).unwrap();
+
+            // 4. Read op_batch_exec -> answer lazy msg ok + op_batch_cs
+            let mut exec_hdr = [0u8; 12];
+            socket.read_exact(&mut exec_hdr).unwrap();
+            assert_eq!(&exec_hdr[..4], &(WireOp::BatchExec as u32).to_be_bytes());
+            socket.write_all(&ok).unwrap();
+
+            let mut cs = BytesMut::new();
+            cs.put_u32(WireOp::BatchCs as u32);
+            cs.put_u32(23);
+            cs.put_u32(2); // total_processed
+            cs.put_u32(2); // updates
+            cs.put_u32(0); // vectors
+            cs.put_u32(0); // errors
+            cs.put_i32(1);
+            cs.put_i32(1);
+            socket.write_all(&cs).unwrap();
+
+            // 5. Expect op_batch_rls
+            let mut rls = [0u8; 8];
+            socket.read_exact(&mut rls).unwrap();
+            assert_eq!(&rls[..4], &(WireOp::BatchRls as u32).to_be_bytes());
+        });
+
+        let socket = TcpStream::connect(address).unwrap();
+        let mut stmt = StmtHandleData {
+            handle: StmtHandle(23),
+            xsqlda: vec![],
+            blr: Bytes::new(),
+            param_count: 1,
+            prefetched: VecDeque::new(),
+            cursor_eof: false,
+            fetch_error: None,
+            has_blob: false,
+            blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
+        };
+        let rows = vec![vec![SqlType::Integer(10)], vec![SqlType::Integer(20)]];
+        let opts = BatchOptions {
+            record_counts: true,
+            ..Default::default()
+        };
+
+        let mut v16_conn = FirebirdWireConnection::test_over_socket(
+            socket.try_clone().unwrap(),
+            ProtocolVersion::V16,
+        );
+        assert!(v16_conn
+            .execute_batch(&mut TrHandle(7), &mut stmt, &rows, opts)
+            .is_err());
+
+        let mut v20_conn = FirebirdWireConnection::test_over_socket(socket, ProtocolVersion::V20);
+        let cs = v20_conn
+            .execute_batch(&mut TrHandle(7), &mut stmt, &rows, opts)
+            .unwrap();
+        assert_eq!(cs.total_processed, 2);
+        assert_eq!(
+            cs.states,
+            vec![BatchRecordState::Updated(1), BatchRecordState::Updated(1)]
+        );
+        assert!(cs.errors.is_empty());
         server.join().unwrap();
     }
 }

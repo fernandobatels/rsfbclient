@@ -9,8 +9,8 @@ use crate::{
     Connection,
 };
 use rsfbclient_core::{
-    Column, CursorScroll, FbError, FirebirdClient, FreeStmtOp, FromRow, IntoParams, NamedParams,
-    StmtType,
+    BatchCompletionState, BatchOptions, Column, CursorScroll, FbError, FirebirdClient, FreeStmtOp,
+    FromRow, IntoParams, NamedParams, StmtType,
 };
 
 use rsfbclient_core::{ParameterDesc, SqlType};
@@ -116,6 +116,25 @@ where
         T: IntoParams,
     {
         self.data.execute(self.tr.conn, &mut self.tr.data, params)
+    }
+
+    /// Execute the current DML statement against multiple parameter rows in a
+    /// Firebird 4+ batch (`op_batch_create` / `op_batch_msg` / `op_batch_exec`,
+    /// wire protocol 17+).
+    ///
+    /// Currently supported on the `pure_rust` backend; returns a clear error on
+    /// older servers or on the legacy `isc_*` native backend.
+    pub fn execute_batch<I, T>(
+        &mut self,
+        rows: I,
+        options: BatchOptions,
+    ) -> Result<BatchCompletionState, FbError>
+    where
+        I: IntoIterator<Item = T>,
+        T: IntoParams,
+    {
+        self.data
+            .execute_batch(self.tr.conn, &mut self.tr.data, rows, options)
     }
 
     /// Execute the current statement
@@ -451,6 +470,32 @@ where
             &mut tr.handle,
             &mut self.handle,
             params,
+        )
+    }
+
+    /// Execute the prepared statement against multiple parameter rows in a
+    /// Firebird 4+ batch (protocol 17+).
+    pub fn execute_batch<I, T>(
+        &mut self,
+        conn: &mut Connection<C>,
+        tr: &mut TransactionData<C>,
+        rows: I,
+        options: BatchOptions,
+    ) -> Result<BatchCompletionState, FbError>
+    where
+        I: IntoIterator<Item = T>,
+        T: IntoParams,
+    {
+        let converted = rows
+            .into_iter()
+            .map(|row| self.named_params.convert(row))
+            .collect::<Result<Vec<_>, _>>()?;
+        conn.cli.execute_batch(
+            &mut conn.handle,
+            &mut tr.handle,
+            &mut self.handle,
+            converted,
+            options,
         )
     }
 

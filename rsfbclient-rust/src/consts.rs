@@ -39,17 +39,18 @@ impl ProtocolVersion {
         (self as u32 & 0xFFFF & !0x8000) as u16
     }
 
-    /// Every version this crate can talk, oldest first. Protocol 17 is skipped
-    /// for now so the list stays at 10 entries, preserving compatibility with
-    /// pre-Firebird 6 servers (which read at most 10 offers).
+    /// Every version this crate can talk, oldest first. Protocol 14 is omitted
+    /// (it has no client-visible wire differences from 13/15) so the list stays
+    /// at 10 entries, preserving compatibility with pre-Firebird 6 servers
+    /// (which read at most 10 offers).
     pub const OFFERED: [ProtocolVersion; 10] = [
         ProtocolVersion::V10,
         ProtocolVersion::V11,
         ProtocolVersion::V12,
         ProtocolVersion::V13,
-        ProtocolVersion::V14,
         ProtocolVersion::V15,
         ProtocolVersion::V16,
+        ProtocolVersion::V17,
         ProtocolVersion::V18,
         ProtocolVersion::V19,
         ProtocolVersion::V20,
@@ -194,6 +195,16 @@ pub enum WireOp {
     /// Server accepts connection, returns some data to client
     /// and asks client to continue authentication before attach call
     CondAccept = 98,
+
+    /// Protocol 17+: batch operations (`op_batch_*`).
+    BatchCreate = 99,
+    BatchMsg = 100,
+    BatchExec = 101,
+    BatchRls = 102,
+    BatchCs = 103,
+    BatchCancel = 109,
+    BatchSync = 110,
+    InfoBatch = 111,
 }
 
 #[derive(Debug)]

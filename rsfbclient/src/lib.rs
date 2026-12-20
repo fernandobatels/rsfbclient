@@ -201,9 +201,10 @@ pub use crate::{
     utils::{EngineVersion, SystemInfos},
 };
 pub use rsfbclient_core::{
-    Column, ColumnDesc, ColumnToVal, CursorScroll, Dialect, ExternalPsqlContext, FbError,
-    FbTimestamp, FromRow, IntoParam, IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics,
-    SqlType, StatementDescription, StmtPlan, StmtType, ZonedTime, ZonedTimestamp,
+    BatchCompletionState, BatchError, BatchOptions, BatchRecordState, Column, ColumnDesc,
+    ColumnToVal, CursorScroll, Dialect, ExternalPsqlContext, FbError, FbTimestamp, FromRow,
+    IntoParam, IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics, SqlType,
+    StatementDescription, StmtPlan, StmtType, ZonedTime, ZonedTimestamp,
 };
 
 pub use rsfbclient_core::DatabaseIdentity;

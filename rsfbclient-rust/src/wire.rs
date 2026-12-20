@@ -17,8 +17,8 @@ use crate::{
     xsqlda::{XSqlVar, XSQLDA_DESCRIBE_VARS},
 };
 use rsfbclient_core::{
-    charset::OCTETS_CHARSET_ID, ibase, Charset, Column, CursorScroll, Dialect, FbError, FreeStmtOp,
-    SqlType, TrOp,
+    charset::OCTETS_CHARSET_ID, ibase, BatchCompletionState, BatchError, BatchRecordState, Charset,
+    Column, CursorScroll, Dialect, FbError, FreeStmtOp, SqlType, TrOp,
 };
 
 /// Buffer length to use in the connection
@@ -969,6 +969,99 @@ pub fn fetch_scroll(stmt_handle: u32, blr: &[u8], scroll: CursorScroll) -> Bytes
     req.put_i32(pos);
 
     req.freeze()
+}
+
+/// Create a Firebird 4+ batch (`op_batch_create`, wire protocol 17+, lazy response).
+pub fn batch_create(stmt_handle: u32, blr: &[u8], msglen: u32, pb: &[u8]) -> Bytes {
+    let mut req = BytesMut::with_capacity(24 + blr.len() + pb.len());
+    req.put_u32(WireOp::BatchCreate as u32);
+    req.put_u32(stmt_handle);
+    req.put_wire_bytes(blr);
+    req.put_u32(msglen);
+    req.put_wire_bytes(pb);
+    req.freeze()
+}
+
+/// Append packed input messages to an open batch (`op_batch_msg`, wire protocol 17+, lazy response).
+pub fn batch_msg(stmt_handle: u32, messages: u32, packed_data: &[u8]) -> Bytes {
+    let mut req = BytesMut::with_capacity(12 + packed_data.len());
+    req.put_u32(WireOp::BatchMsg as u32);
+    req.put_u32(stmt_handle);
+    req.put_u32(messages);
+    req.put_slice(packed_data);
+    req.freeze()
+}
+
+/// Execute an open batch (`op_batch_exec`, wire protocol 17+). Replies with `op_batch_cs`.
+pub fn batch_exec(stmt_handle: u32, tr_handle: u32) -> Bytes {
+    let mut req = BytesMut::with_capacity(12);
+    req.put_u32(WireOp::BatchExec as u32);
+    req.put_u32(stmt_handle);
+    req.put_u32(tr_handle);
+    req.freeze()
+}
+
+/// Release an open batch (`op_batch_rls`, wire protocol 17+, lazy response).
+pub fn batch_rls(stmt_handle: u32) -> Bytes {
+    let mut req = BytesMut::with_capacity(8);
+    req.put_u32(WireOp::BatchRls as u32);
+    req.put_u32(stmt_handle);
+    req.freeze()
+}
+
+/// Cancel an open batch (`op_batch_cancel`, wire protocol 17+).
+pub fn batch_cancel(stmt_handle: u32) -> Bytes {
+    let mut req = BytesMut::with_capacity(8);
+    req.put_u32(WireOp::BatchCancel as u32);
+    req.put_u32(stmt_handle);
+    req.freeze()
+}
+
+/// Synchronize deferred batch operations (`op_batch_sync`, wire protocol 17+).
+pub fn batch_sync() -> Bytes {
+    let mut req = BytesMut::with_capacity(4);
+    req.put_u32(WireOp::BatchSync as u32);
+    req.freeze()
+}
+
+/// Parse the body of `op_batch_cs` (`P_BATCH_CS` in `src/remote/protocol.cpp`).
+pub fn parse_batch_cs(resp: &mut Bytes) -> Result<BatchCompletionState, FbError> {
+    let _stmt_handle = resp.get_u32()?;
+    let total_processed = resp.get_u32()?;
+    let updates_count = resp.get_u32()? as usize;
+    let vectors_count = resp.get_u32()? as usize;
+    let errors_count = resp.get_u32()? as usize;
+
+    let mut states = Vec::with_capacity(updates_count);
+    for _ in 0..updates_count {
+        states.push(BatchRecordState::from_raw(resp.get_i32()?));
+    }
+
+    let mut errors = Vec::with_capacity(vectors_count + errors_count);
+    for _ in 0..vectors_count {
+        let position = resp.get_u32()?;
+        let err = match parse_status_vector(resp) {
+            Ok(()) => FbError::from("Batch record failed without status details"),
+            Err(e) => e,
+        };
+        errors.push(BatchError {
+            position,
+            error: Some(err),
+        });
+    }
+    for _ in 0..errors_count {
+        let position = resp.get_u32()?;
+        errors.push(BatchError {
+            position,
+            error: None,
+        });
+    }
+
+    Ok(BatchCompletionState {
+        total_processed,
+        states,
+        errors,
+    })
 }
 
 /// Auxiliary channel request.
@@ -2767,6 +2860,87 @@ mod tests {
             assert_eq!(pkt.get_i32().unwrap(), expected_pos);
             assert!(pkt.is_empty());
         }
+    }
+
+    #[test]
+    fn batch_packets_and_completion_state_round_trip() {
+        let blr = [5u8, 2, 4, 0, 0, 0, 76, 76];
+        let pb = rsfbclient_core::BatchOptions {
+            multi_error: true,
+            record_counts: true,
+            ..Default::default()
+        }
+        .parameter_buffer();
+        let mut create = batch_create(7, &blr, 0, &pb);
+        assert_eq!(create.get_u32().unwrap(), WireOp::BatchCreate as u32);
+        assert_eq!(create.get_u32().unwrap(), 7);
+        assert_eq!(create.get_wire_bytes().unwrap().as_ref(), &blr);
+        assert_eq!(create.get_u32().unwrap(), 0);
+        assert_eq!(create.get_wire_bytes().unwrap().as_ref(), pb.as_slice());
+        assert!(create.is_empty());
+
+        let mut msg = batch_msg(7, 2, &[1, 2, 3, 4]);
+        assert_eq!(msg.get_u32().unwrap(), WireOp::BatchMsg as u32);
+        assert_eq!(msg.get_u32().unwrap(), 7);
+        assert_eq!(msg.get_u32().unwrap(), 2);
+        assert_eq!(msg.as_ref(), &[1, 2, 3, 4]);
+
+        let mut exec = batch_exec(7, 3);
+        assert_eq!(exec.get_u32().unwrap(), WireOp::BatchExec as u32);
+        assert_eq!(exec.get_u32().unwrap(), 7);
+        assert_eq!(exec.get_u32().unwrap(), 3);
+        assert!(exec.is_empty());
+
+        let mut rls = batch_rls(7);
+        assert_eq!(rls.get_u32().unwrap(), WireOp::BatchRls as u32);
+        assert_eq!(rls.get_u32().unwrap(), 7);
+        assert!(rls.is_empty());
+
+        let mut cancel = batch_cancel(7);
+        assert_eq!(cancel.get_u32().unwrap(), WireOp::BatchCancel as u32);
+        assert_eq!(cancel.get_u32().unwrap(), 7);
+        assert!(cancel.is_empty());
+
+        let mut sync = batch_sync();
+        assert_eq!(sync.get_u32().unwrap(), WireOp::BatchSync as u32);
+        assert!(sync.is_empty());
+
+        // Decode an op_batch_cs body with 3 records, 3 update states, 1 detailed error, and 1 summary error.
+        let mut cs = BytesMut::new();
+        cs.put_u32(7); // stmt handle
+        cs.put_u32(3); // total_processed
+        cs.put_u32(3); // updates
+        cs.put_u32(1); // vectors
+        cs.put_u32(1); // status-less errors
+        cs.put_i32(1); // Updated(1)
+        cs.put_i32(-1); // Failed
+        cs.put_i32(-2); // SuccessNoInfo
+        cs.put_u32(1); // detailed error at pos 1
+        cs.put_u32(ibase::isc_arg_gds);
+        cs.put_u32(335544321); // arithmetic exception
+        cs.put_u32(ibase::isc_arg_end);
+        cs.put_u32(2); // status-less error at pos 2
+
+        let parsed = parse_batch_cs(&mut cs.freeze()).unwrap();
+        assert_eq!(parsed.total_processed, 3);
+        assert_eq!(
+            parsed.states,
+            vec![
+                BatchRecordState::Updated(1),
+                BatchRecordState::Failed,
+                BatchRecordState::SuccessNoInfo,
+            ]
+        );
+        assert_eq!(parsed.errors.len(), 2);
+        assert_eq!(parsed.errors[0].position, 1);
+        assert!(parsed.errors[0]
+            .error
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains("arithmetic exception"));
+        assert_eq!(parsed.errors[1].position, 2);
+        assert!(parsed.errors[1].error.is_none());
     }
 
     #[test]
