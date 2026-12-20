@@ -318,6 +318,26 @@ pub trait FirebirdClientSqlOps {
         )
     }
 
+    /// Execute a prepared DML statement against multiple parameter rows in one
+    /// Firebird 4+ batch (`op_batch_create` / `op_batch_msg` / `op_batch_exec`,
+    /// wire protocol 17+).
+    ///
+    /// Supported on the `pure_rust` backend; returns a clear error on older
+    /// protocols or on the legacy `isc_*` native backend.
+    fn execute_batch(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        _tr_handle: &mut Self::TrHandle,
+        _stmt_handle: &mut Self::StmtHandle,
+        _rows: Vec<Vec<SqlType>>,
+        _options: crate::BatchOptions,
+    ) -> Result<crate::BatchCompletionState, FbError> {
+        Err(
+            "Batch execution requires the pure_rust client with Firebird 4+ (protocol 17 or later)"
+                .into(),
+        )
+    }
+
     /// Execute the prepared statement
     /// with input and output parameters.
     ///

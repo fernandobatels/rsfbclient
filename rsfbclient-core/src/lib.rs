@@ -2,6 +2,7 @@
 //! implementations of the firebird client
 
 mod array;
+mod batch;
 mod blob;
 pub mod charset;
 mod connection;
@@ -20,6 +21,7 @@ mod statement_info;
 mod transaction;
 
 pub use array::*;
+pub use batch::*;
 pub use blob::*;
 pub use charset::Charset;
 pub use connection::*;
