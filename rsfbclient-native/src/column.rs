@@ -30,6 +30,7 @@ pub enum ColumnBufferData {
     Float(Box<f64>),
     /// Coerces to Timestamp
     Timestamp(Box<ibase::ISC_TIMESTAMP>),
+    ZonedTime(Box<rsfbclient_core::ZonedTime>),
     ZonedTimestamp(Box<rsfbclient_core::ZonedTimestamp>),
     /// Coerces to Blob sub_type 1
     BlobText(Box<ibase::GDS_QUAD_t>),
@@ -48,6 +49,7 @@ impl ColumnBufferData {
             Int128(i) => i.as_mut() as *mut i128 as _,
             Float(f) => &**f as *const _ as _,
             Timestamp(ts) => &**ts as *const _ as _,
+            ZonedTime(ts) => std::ptr::from_mut(ts.as_mut()).cast(),
             ZonedTimestamp(ts) => std::ptr::from_mut(ts.as_mut()).cast(),
             BlobText(bid) => &**bid as *const _ as _,
             BlobBinary(bid) => &**bid as *const _ as _,
@@ -119,13 +121,14 @@ impl ColumnBuffer {
         name: Option<String>,
         charset: &Charset,
     ) -> Result<Self, FbError> {
-        Self::from_xsqlvar_with_options(var, name, charset, false)
+        Self::from_xsqlvar_with_options(var, name, charset, false, false)
     }
 
     pub(crate) fn from_xsqlvar_with_options(
         var: &mut ibase::XSQLVAR,
         name: Option<String>,
         charset: &Charset,
+        exact_zoned_times: bool,
         exact_zoned_timestamps: bool,
     ) -> Result<Self, FbError> {
         // Remove nullable type indicator
@@ -181,6 +184,11 @@ impl ColumnBuffer {
                 }
             }
 
+            ibase::SQL_TIME_TZ if exact_zoned_times => {
+                var.sqllen = mem::size_of::<rsfbclient_core::ZonedTime>() as i16;
+                var.sqltype = ibase::SQL_TIME_TZ_EX as i16 + 1;
+                ZonedTime(Box::default())
+            }
             ibase::SQL_TIMESTAMP_TZ if exact_zoned_timestamps => {
                 var.sqllen = mem::size_of::<rsfbclient_core::ZonedTimestamp>() as i16;
                 var.sqltype = ibase::SQL_TIMESTAMP_TZ_EX as i16 + 1;
@@ -314,6 +322,7 @@ impl ColumnBuffer {
             Float(f) => SqlType::Floating(**f),
 
             Timestamp(ts) => SqlType::Timestamp(rsfbclient_core::date_time::decode_timestamp(**ts)),
+            ZonedTime(ts) => SqlType::ZonedTime(**ts),
             ZonedTimestamp(ts) => SqlType::ZonedTimestamp(**ts),
 
             BlobText(b) | BlobBinary(b) if blob_fetch == BlobFetchMode::Deferred => {

@@ -128,6 +128,7 @@ enum Framed {
 
 /// Firebird client implemented in pure rust
 pub struct RustFbClient {
+    exact_zoned_times: bool,
     exact_zoned_timestamps: bool,
     conn: Option<FirebirdWireConnection>,
     charset: Charset,
@@ -215,6 +216,7 @@ impl RustFbClient {
     ///Construct a new instance of the pure rust client
     pub fn new(charset: Charset) -> Self {
         Self {
+            exact_zoned_times: false,
             exact_zoned_timestamps: false,
             conn: None,
             charset,
@@ -572,6 +574,10 @@ impl FirebirdClientSqlOps for RustFbClient {
             .unwrap_or_else(err_client_not_connected)
     }
 
+    fn set_exact_zoned_times(&mut self) -> Result<(), FbError> {
+        self.exact_zoned_times = true;
+        Ok(())
+    }
     fn set_exact_zoned_timestamps(&mut self) -> Result<(), FbError> {
         self.exact_zoned_timestamps = true;
         Ok(())
@@ -592,6 +598,7 @@ impl FirebirdClientSqlOps for RustFbClient {
                     tr_handle,
                     dialect,
                     sql,
+                    self.exact_zoned_times,
                     self.exact_zoned_timestamps,
                 )
             })
@@ -1367,7 +1374,7 @@ impl FirebirdWireConnection {
         dialect: Dialect,
         sql: &str,
     ) -> Result<(StmtType, StmtHandleData), FbError> {
-        self.prepare_statement_with_options(db_handle, tr_handle, dialect, sql, false)
+        self.prepare_statement_with_options(db_handle, tr_handle, dialect, sql, false, false)
     }
 
     fn prepare_statement_with_options(
@@ -1376,6 +1383,7 @@ impl FirebirdWireConnection {
         tr_handle: &mut TrHandle,
         dialect: Dialect,
         sql: &str,
+        exact_zoned_times: bool,
         exact_zoned_timestamps: bool,
     ) -> Result<(StmtType, StmtHandleData), FbError> {
         // Alloc statement
@@ -1455,7 +1463,7 @@ impl FirebirdWireConnection {
 
         // Coerce the output columns and transform to blr
         for var in xsqlda.iter_mut() {
-            var.coerce(exact_zoned_timestamps)?;
+            var.coerce_with_options(exact_zoned_times, exact_zoned_timestamps)?;
         }
         let blr = xsqlda_to_blr(&xsqlda)?;
         let has_blob = xsqlda

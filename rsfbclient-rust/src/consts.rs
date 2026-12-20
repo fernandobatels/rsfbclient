@@ -1721,6 +1721,8 @@ pub mod blr {
     pub const DOUBLE: u8 = 27;
     pub const D_FLOAT: u8 = 11;
     pub const TIMESTAMP: u8 = 35;
+    pub const TIME_TZ: u8 = 28;
+    pub const TIME_TZ_EX: u8 = 30;
     pub const TIMESTAMP_TZ: u8 = 29;
     pub const TIMESTAMP_TZ_EX: u8 = 31;
     pub const VARYING: u8 = 37;

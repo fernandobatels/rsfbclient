@@ -93,6 +93,7 @@ pub struct NativeFbClient<T: LinkageMarker> {
     local_engine_only: bool,
     pub(crate) status: Status,
     charset: Charset,
+    exact_zoned_times: bool,
     exact_zoned_timestamps: bool,
     pub(crate) text_rows: bool,
     blob_fetch: rsfbclient_core::BlobFetchMode,
@@ -271,6 +272,7 @@ impl DynLink {
             local_engine_only: false,
             status: Default::default(),
             charset: self.0.clone(),
+            exact_zoned_times: false,
             exact_zoned_timestamps: false,
             text_rows: false,
             blob_fetch: rsfbclient_core::BlobFetchMode::Eager,
@@ -305,6 +307,7 @@ impl DynLoad {
             local_engine_only: false,
             status: Default::default(),
             charset: self.charset.clone(),
+            exact_zoned_times: false,
             exact_zoned_timestamps: false,
             text_rows: false,
             blob_fetch: rsfbclient_core::BlobFetchMode::Eager,
@@ -719,6 +722,10 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         Ok(())
     }
 
+    fn set_exact_zoned_times(&mut self) -> Result<(), FbError> {
+        self.exact_zoned_times = true;
+        Ok(())
+    }
     fn set_exact_zoned_timestamps(&mut self) -> Result<(), FbError> {
         self.exact_zoned_timestamps = true;
         Ok(())
@@ -839,6 +846,7 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
                         xcol,
                         names.alias,
                         &self.charset,
+                        self.exact_zoned_times,
                         self.exact_zoned_timestamps,
                     )?
                 };
