@@ -164,7 +164,7 @@
 pub(crate) mod tests;
 
 pub mod prelude {
-    pub use crate::query::{Execute, Queryable};
+    pub use crate::query::{Execute, PlanRead, Queryable};
     pub use crate::transaction::{transaction_builder, TransactionConfigurationBuilder};
     pub use rsfbclient_core::{
         TrDataAccessMode, TrIsolationLevel, TrLockResolution, TrRecordVersion,
@@ -190,7 +190,7 @@ pub use crate::{
         SimpleConnection,
     },
     events::RemoteEventsManager,
-    query::{Execute, Queryable},
+    query::{Execute, PlanRead, Queryable, RowsWithPlan},
     statement::Statement,
     transaction::{SimpleTransaction, Transaction},
     utils::{EngineVersion, SystemInfos},
