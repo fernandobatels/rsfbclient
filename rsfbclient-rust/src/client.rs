@@ -557,9 +557,23 @@ impl FirebirdClientSqlOps for RustFbClient {
         confs: TransactionConfiguration,
         table: &str,
     ) -> Result<Self::TrHandle, FbError> {
+        self.begin_transaction_reserving_in_schema(db_handle, confs, None, table)
+    }
+
+    fn begin_transaction_reserving_in_schema(
+        &mut self,
+        db_handle: &mut Self::DbHandle,
+        confs: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
         let conn = self.conn.as_mut().ok_or("Firebird is not attached")?;
+        let schema = schema.map(|s| conn.charset.encode(s)).transpose()?;
         let table = conn.charset.encode(table)?;
-        conn.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
+        conn.begin_transaction_with_buffer(
+            db_handle,
+            &confs.parameter_buffer_reserving_in_schema(schema.as_deref(), &table)?,
+        )
     }
 
     fn transaction_operation(

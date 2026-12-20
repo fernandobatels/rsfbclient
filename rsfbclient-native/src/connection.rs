@@ -667,8 +667,22 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         confs: TransactionConfiguration,
         table: &str,
     ) -> Result<Self::TrHandle, FbError> {
+        self.begin_transaction_reserving_in_schema(db_handle, confs, None, table)
+    }
+
+    fn begin_transaction_reserving_in_schema(
+        &mut self,
+        db_handle: &mut Self::DbHandle,
+        confs: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
+        let schema = schema.map(|s| self.charset.encode(s)).transpose()?;
         let table = self.charset.encode(table)?;
-        self.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
+        self.begin_transaction_with_buffer(
+            db_handle,
+            &confs.parameter_buffer_reserving_in_schema(schema.as_deref(), &table)?,
+        )
     }
 
     fn transaction_operation(
