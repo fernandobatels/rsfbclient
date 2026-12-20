@@ -27,20 +27,24 @@ pub enum ProtocolVersion {
     /// Firebird 5.0.2+: `op_inline_blob` — the server ships small blobs with
     /// the rows, announced through `p_sqldata_inline_blob_size` on execute.
     V19 = 0xFFFF8013,
+    /// Firebird 6.0+: `PROTOCOL_PREPARE_FLAG` — `op_prepare_statement`,
+    /// `op_exec_immediate`, and `op_exec_immediate2` carry a trailing
+    /// `p_sqlst_flags`.
+    V20 = 0xFFFF8014,
 }
 
 impl ProtocolVersion {
-    /// Protocol number without the `FB_PROTOCOL_FLAG` sign extension (10..=19).
+    /// Protocol number without the `FB_PROTOCOL_FLAG` sign extension (10..=20).
     pub fn number(self) -> u16 {
         (self as u32 & 0xFFFF & !0x8000) as u16
     }
 
     /// Every version this crate can talk, oldest first. Versions 17 and 18
-    /// are deliberately not offered: nothing this crate sends uses their
+    /// are deliberately not offered yet: nothing this crate sends uses their
     /// features, and the server picks the highest *offered* version it
-    /// supports, so skipping them costs nothing (an FB 5.0.0/5.0.1 server,
-    /// which stops at 18, simply answers 16).
-    pub const OFFERED: [ProtocolVersion; 8] = [
+    /// supports, so keeping the list <= 10 entries preserves compatibility
+    /// with pre-Firebird 6 servers (which read at most 10 offers).
+    pub const OFFERED: [ProtocolVersion; 9] = [
         ProtocolVersion::V10,
         ProtocolVersion::V11,
         ProtocolVersion::V12,
@@ -49,6 +53,7 @@ impl ProtocolVersion {
         ProtocolVersion::V15,
         ProtocolVersion::V16,
         ProtocolVersion::V19,
+        ProtocolVersion::V20,
     ];
 }
 
