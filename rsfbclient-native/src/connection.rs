@@ -852,7 +852,8 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
                     )?
                 };
                 if is_array {
-                    buffer.set_array_origin(ArrayOrigin::from_names(
+                    buffer.set_array_origin(ArrayOrigin::from_qualified_names(
+                        names.relation_schema,
                         names.relation.unwrap_or_default(),
                         names.field.unwrap_or_default(),
                     ));
@@ -1265,6 +1266,7 @@ impl<T: LinkageMarker> NativeFbClient<T> {
             if origins {
                 request.extend([
                     ibase::isc_info_sql_relation as c_char,
+                    ibase::isc_info_sql_relation_schema as c_char,
                     ibase::isc_info_sql_field as c_char,
                 ]);
             }
