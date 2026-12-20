@@ -2,7 +2,7 @@
 use super::{simple::TypeConnectionContainer, Connection, SimpleConnection};
 use crate::FbError;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 /// One-shot callback that interrupts a disposable attachment.
 pub type AttachmentInterrupt = Box<dyn FnOnce() -> Result<(), FbError> + Send>;
@@ -183,6 +183,7 @@ impl SimpleConnection {
         let (result, deadline) = watch_transport(
             self.transport_shutdown(),
             timeout,
+            None,
             "Firebird attachment close timed out",
             || self.close(),
         );
@@ -204,9 +205,36 @@ impl SimpleConnection {
         watch_transport(
             self.transport_shutdown(),
             timeout,
+            None,
             "Firebird transport timed out",
             || operation(self),
         )
+    }
+
+    /// Run one operation and close this connection under a single deadline.
+    ///
+    /// Cancellation or timeout shuts down the connection's own socket or
+    /// private relay, including during detach. Embedded connections and native
+    /// connections without a private relay require cooperative cancellation.
+    /// The operation still runs if cancellation was already requested. Check
+    /// the flag before issuing work that must not start after cancellation.
+    ///
+    /// Returns the operation result, the close result and any interruption
+    /// separately. An interrupted write may have reached the server.
+    pub fn run_disposable<T>(
+        mut self,
+        timeout: std::time::Duration,
+        cancelled: &AtomicBool,
+        operation: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Result<(), FbError>, Option<FbError>) {
+        let ((value, closed), stop) = watch_transport(
+            self.transport_shutdown(),
+            timeout,
+            Some(cancelled),
+            "Firebird transport timed out",
+            || (operation(&mut self), self.close()),
+        );
+        (value, closed, stop)
     }
 
     fn transport_shutdown(&self) -> Option<AttachmentInterrupt> {
@@ -230,6 +258,7 @@ impl SimpleConnection {
 fn watch_transport<T>(
     shutdown: Option<AttachmentInterrupt>,
     timeout: std::time::Duration,
+    cancelled: Option<&AtomicBool>,
     diagnostic: &str,
     operation: impl FnOnce() -> T,
 ) -> (T, Option<FbError>) {
@@ -241,12 +270,27 @@ fn watch_transport<T>(
 
     thread::scope(|scope| {
         let (done, pending) = mpsc::channel::<()>();
-        let watchdog = thread::Builder::new().spawn_scoped(scope, move || {
-            matches!(
-                pending.recv_timeout(timeout),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            )
-            .then(shutdown)
+        let started = std::time::Instant::now();
+        let watchdog = thread::Builder::new().spawn_scoped(scope, move || loop {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let interval = if cancelled.is_some() {
+                remaining.min(std::time::Duration::from_millis(25))
+            } else {
+                remaining
+            };
+            if pending.recv_timeout(interval) != Err(mpsc::RecvTimeoutError::Timeout) {
+                return None;
+            }
+            if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+                return Some((
+                    io::ErrorKind::Interrupted,
+                    "Firebird operation cancelled",
+                    shutdown(),
+                ));
+            }
+            if started.elapsed() >= timeout {
+                return Some((io::ErrorKind::TimedOut, diagnostic, shutdown()));
+            }
         });
         let watchdog = match watchdog {
             Ok(watchdog) => watchdog,
@@ -256,12 +300,12 @@ fn watch_transport<T>(
         drop(done);
         let deadline = match watchdog.join() {
             Ok(None) => None,
-            Ok(Some(shutdown)) => {
+            Ok(Some((kind, diagnostic, shutdown))) => {
                 let message = match shutdown {
                     Ok(()) => diagnostic.to_owned(),
                     Err(error) => format!("{diagnostic}; transport shutdown failed: {error}"),
                 };
-                Some(io::Error::new(io::ErrorKind::TimedOut, message).into())
+                Some(io::Error::new(kind, message).into())
             }
             Err(_) => Some("Firebird transport watchdog failed".into()),
         };
@@ -282,6 +326,7 @@ mod deadline_tests {
                 interrupt.send(()).map_err(|error| error.to_string().into())
             })),
             Duration::from_millis(50),
+            None,
             "test deadline",
             || blocked.recv_timeout(Duration::from_secs(5)),
         );
@@ -297,11 +342,35 @@ mod deadline_tests {
                 Err("completed operations must not shut down the socket".into())
             })),
             Duration::from_secs(5),
+            None,
             "test deadline",
             || 42,
         );
         assert_eq!(value, 42);
         assert!(diagnostic.is_none());
+    }
+
+    #[test]
+    fn cancellation_interrupts_pending_work_before_the_deadline() {
+        let cancelled = AtomicBool::new(false);
+        let (interrupt, blocked) = mpsc::channel();
+        let (result, diagnostic) = watch_transport(
+            Some(Box::new(move || {
+                interrupt.send(()).map_err(|error| error.to_string().into())
+            })),
+            Duration::from_secs(30),
+            Some(&cancelled),
+            "test deadline",
+            || {
+                cancelled.store(true, std::sync::atomic::Ordering::Release);
+                blocked.recv_timeout(Duration::from_secs(5))
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert!(matches!(
+            diagnostic,
+            Some(FbError::Io(error)) if error.kind() == io::ErrorKind::Interrupted
+        ));
     }
 
     #[cfg(feature = "pure_rust")]
