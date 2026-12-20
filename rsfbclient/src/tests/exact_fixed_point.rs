@@ -58,7 +58,7 @@ mk_tests_default! {
     #[test]
     fn wide_fixed_point_round_trip_keeps_all_38_digits() -> Result<(), FbError> {
         let mut connection = cbuilder().connect()?;
-        if !matches!(connection.server_engine()?, EngineVersion::V4 | EngineVersion::V5) {
+        if connection.server_engine()? < EngineVersion::V4 {
             return Ok(());
         }
         let wide = FixedDecimal::new(12_345_678_901_234_567_890_123_456_789_012_345_678, -4);
