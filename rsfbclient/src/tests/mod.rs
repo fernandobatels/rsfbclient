@@ -124,6 +124,7 @@ mod cursor;
 mod error_diagnostics;
 
 mod database;
+mod database_info;
 mod octet_strings;
 mod params;
 mod query_pages;

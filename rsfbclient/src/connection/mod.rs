@@ -217,6 +217,22 @@ impl<C: FirebirdClient> Connection<C> {
         rsfbclient_core::parse_limbo_ids(&buffer)
     }
 
+    /// The database information a health check reads (page size, ODS, the
+    /// transaction counters, sweep interval, forced writes, buffers, I/O
+    /// counters, limbo ids, attachments' users), in one request
+    /// (`isc_database_info` / `op_info_database`). Items the server does not
+    /// know stay `None`; [`DbInfo::raw`](rsfbclient_core::dbinfo::DbInfo::raw)
+    /// keeps the reply as it came. No transaction is started or changed.
+    pub fn database_info(&mut self) -> Result<rsfbclient_core::dbinfo::DbInfo, FbError> {
+        let mut buffer = vec![0; i16::MAX as usize];
+        self.cli.database_info(
+            &mut self.handle,
+            &rsfbclient_core::dbinfo::health_items(),
+            &mut buffer,
+        )?;
+        Ok(rsfbclient_core::dbinfo::DbInfo::parse(&buffer))
+    }
+
     /// Drop the current database
     pub fn drop_database(mut self) -> Result<(), FbError> {
         if let Some(cancel) = self.statement_cancel.take() {
