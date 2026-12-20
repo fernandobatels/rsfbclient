@@ -2697,7 +2697,7 @@ fn choose_wire_cipher(
             .map(|(_, data)| *data)
     };
 
-    for (name, iv_len) in [("ChaCha64", 8), ("ChaCha", 12)] {
+    for (name, iv_len) in [("ChaCha64", 8), ("ChaCha", 16), ("ChaCha", 12)] {
         if offered(name) {
             if let Some(iv) = iv(name).filter(|iv| iv.len() >= iv_len) {
                 let cipher = ChaCha::for_session(session_key, &iv[..iv_len])?;
@@ -2742,6 +2742,21 @@ fn test_choose_wire_cipher() {
     let mut keys = item(1, b"ChaCha");
     keys.extend(item(3, b"ChaCha\0abcdefghijkl"));
     assert_eq!(choose_wire_cipher(&keys, key).unwrap().0, "ChaCha");
+
+    // The 16-byte form appends a big-endian block counter to the nonce.
+    // Starting at block one must give the second block of the same stream.
+    let mut keys = item(1, b"ChaCha Arc4");
+    keys.extend(item(3, b"ChaCha\0abcdefghijkl\x00\x00\x00\x01"));
+    let (_, WireCipher::ChaCha(mut cipher)) = choose_wire_cipher(&keys, key).unwrap() else {
+        panic!("expected ChaCha");
+    };
+    let mut actual = [0; 64];
+    cipher.process(&[0; 64], &mut actual);
+    let mut expected = [0; 128];
+    ChaCha::for_session(key, b"abcdefghijkl")
+        .unwrap()
+        .process(&[0; 128], &mut expected);
+    assert_eq!(actual, expected[64..]);
 
     // ChaCha listed without its IV falls back to Arc4
     let keys = item(1, b"ChaCha Arc4");
