@@ -1,0 +1,25 @@
+# Assigns the author of a pull request as its assignee when the PR is opened.
+
+name: Assign PR Author
+on:
+  pull_request:
+    types: [opened]
+
+jobs:
+  assign:
+    # Forked PRs get a read-only token, so they cannot be assigned from here
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Add the PR author as assignee
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          gh api --method POST "repos/$REPO/issues/$PR_NUMBER/assignees" \
+            -f "assignees[]=$AUTHOR"
