@@ -14,8 +14,9 @@ This GitHub repository is the main place for discussion, through issues and pull
 * This repository holds several crates. Very drastic changes may fit better in a separate crate or behind a feature gate.
 * You may be asked to write or adjust tests. We will help where we can (see [Testing](#testing)).
 
-### Keep commits small
-* Avoid giant commits. Each commit should hold one logical change that can be reviewed and understood on its own.
+### Keep commits short and small
+* Commits must be short: each one should be quick to review, ideally fitting in a single review sitting. Avoid giant commits.
+* Each commit should hold one logical change that can be reviewed and understood on its own.
 * Split big work into a sequence of smaller commits (e.g. move files in one commit, change behavior in another), and keep refactors separate from functional changes.
 
 ### Stacked pull requests
@@ -43,6 +44,7 @@ Every pull request runs GitHub Actions that:
 ## Testing
 * Install a Firebird server and create an empty database named `test.fdb`.
 * Run the tests with `cargo test -p rsfbclient -- --test-threads 1`.
+* Every change must come with tests: new features, bug fixes and refactors alike. Add unit tests for the new or changed behavior, and make sure the existing tests still pass. A PR without tests will be asked to add them before review.
 
 The tests share the same database, so running them in parallel makes concurrent transactions compete for resources (e.g. dropping a table locked by another test). Plain `cargo test` may fail for that reason; the single-thread command above is the same one used by CI.
 
