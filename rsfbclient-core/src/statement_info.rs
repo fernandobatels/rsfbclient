@@ -24,6 +24,8 @@ pub struct ColumnDesc {
     pub field: Option<String>,
     /// Relation, view or procedure which supplies the field.
     pub relation: Option<String>,
+    /// Schema of the relation, view or procedure (Firebird 6+).
+    pub relation_schema: Option<String>,
     /// Context alias of the relation, when available.
     pub relation_alias: Option<String>,
     /// Owner of the relation, when available.
@@ -94,6 +96,7 @@ fn read_descriptors(
     let column_items = [
         ibase::isc_info_sql_field as u8,
         ibase::isc_info_sql_relation as u8,
+        ibase::isc_info_sql_relation_schema as u8,
         ibase::isc_info_sql_owner as u8,
         ibase::isc_info_sql_alias as u8,
         ibase::isc_info_sql_relation_alias as u8,
@@ -188,6 +191,9 @@ fn parse_page(
                     ibase::isc_info_sql_relation if !value.is_empty() => {
                         desc.relation = Some(charset.decode(value)?);
                     }
+                    ibase::isc_info_sql_relation_schema if !value.is_empty() => {
+                        desc.relation_schema = Some(charset.decode(value)?);
+                    }
                     ibase::isc_info_sql_relation_alias if !value.is_empty() => {
                         desc.relation_alias = Some(charset.decode(value)?);
                     }
@@ -226,4 +232,74 @@ fn integer(value: &[u8]) -> Result<i32, FbError> {
 
 fn invalid_info() -> FbError {
     "Invalid prepared statement metadata".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::charset::UTF_8;
+
+    fn push_item(buf: &mut Vec<u8>, tag: u32, payload: &[u8]) {
+        buf.push(tag as u8);
+        buf.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        buf.extend_from_slice(payload);
+    }
+
+    #[test]
+    fn parses_relation_schema_and_ignores_unknown_info_error_on_older_servers() {
+        let mut fb6 = vec![
+            ibase::isc_info_sql_select as u8,
+            ibase::isc_info_sql_describe_vars as u8,
+        ];
+        fb6.extend_from_slice(&4u16.to_le_bytes());
+        fb6.extend_from_slice(&1u32.to_le_bytes());
+        push_item(&mut fb6, ibase::isc_info_sql_sqlda_seq, &1u32.to_le_bytes());
+        push_item(
+            &mut fb6,
+            ibase::isc_info_sql_type,
+            &(ibase::SQL_LONG + 1).to_le_bytes(),
+        );
+        push_item(&mut fb6, ibase::isc_info_sql_relation, b"ORDERS");
+        push_item(&mut fb6, ibase::isc_info_sql_relation_schema, b"SALES");
+        push_item(&mut fb6, ibase::isc_info_sql_field, b"ID");
+        push_item(&mut fb6, ibase::isc_info_sql_alias, b"ID");
+        fb6.push(ibase::isc_info_sql_describe_end as u8);
+        fb6.push(ibase::isc_info_end as u8);
+
+        let cols =
+            read_descriptors(ibase::isc_info_sql_select, &UTF_8, &mut |_| Ok(fb6.clone())).unwrap();
+        assert_eq!(cols.len(), 1);
+        assert_eq!(cols[0].relation.as_deref(), Some("ORDERS"));
+        assert_eq!(cols[0].relation_schema.as_deref(), Some("SALES"));
+
+        // Pre-Firebird 6 returns isc_info_error for isc_info_sql_relation_schema.
+        let mut fb5 = vec![
+            ibase::isc_info_sql_select as u8,
+            ibase::isc_info_sql_describe_vars as u8,
+        ];
+        fb5.extend_from_slice(&4u16.to_le_bytes());
+        fb5.extend_from_slice(&1u32.to_le_bytes());
+        push_item(&mut fb5, ibase::isc_info_sql_sqlda_seq, &1u32.to_le_bytes());
+        push_item(
+            &mut fb5,
+            ibase::isc_info_sql_type,
+            &(ibase::SQL_LONG + 1).to_le_bytes(),
+        );
+        push_item(&mut fb5, ibase::isc_info_sql_relation, b"ORDERS");
+        push_item(
+            &mut fb5,
+            ibase::isc_info_error,
+            &[ibase::isc_info_sql_relation_schema as u8, 1, 0, 0, 0],
+        );
+        push_item(&mut fb5, ibase::isc_info_sql_field, b"ID");
+        push_item(&mut fb5, ibase::isc_info_sql_alias, b"ID");
+        fb5.push(ibase::isc_info_sql_describe_end as u8);
+        fb5.push(ibase::isc_info_end as u8);
+
+        let cols =
+            read_descriptors(ibase::isc_info_sql_select, &UTF_8, &mut |_| Ok(fb5.clone())).unwrap();
+        assert_eq!(cols.len(), 1);
+        assert_eq!(cols[0].relation.as_deref(), Some("ORDERS"));
+        assert_eq!(cols[0].relation_schema, None);
+    }
 }

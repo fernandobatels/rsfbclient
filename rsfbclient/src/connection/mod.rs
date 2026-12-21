@@ -514,13 +514,31 @@ impl<C: FirebirdClient> Connection<C> {
         configuration: TransactionConfiguration,
         table: &str,
     ) -> Result<(), FbError> {
+        self.begin_transaction_reserving_in_schema(configuration, None, table)
+    }
+
+    /// Start an explicit transaction that reserves a table for protected write,
+    /// optionally qualified with a Firebird 6+ schema (`isc_tpb_lock_table_schema`).
+    /// Supply catalog names, preserving their case and omitting SQL quotes.
+    /// Commit or roll back any active explicit transaction before calling this.
+    pub fn begin_transaction_reserving_in_schema(
+        &mut self,
+        configuration: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<(), FbError> {
         if self.in_transaction {
             return Err(
                 "Commit or roll back the active transaction before reserving a table".into(),
             );
         }
         self.rollback()?;
-        self.def_tr = Some(TransactionData::new(self, configuration, Some(table))?);
+        self.def_tr = Some(TransactionData::new_reserving(
+            self,
+            configuration,
+            schema,
+            Some(table),
+        )?);
         self.in_transaction = true;
         Ok(())
     }
