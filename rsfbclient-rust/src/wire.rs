@@ -610,9 +610,10 @@ pub fn exec_immediate(
     dialect: u32,
     sql: &str,
     charset: &Charset,
+    version: ProtocolVersion,
 ) -> Result<Bytes, FbError> {
     let bytes = charset.encode(sql)?;
-    let mut req = BytesMut::with_capacity(28 + bytes.len());
+    let mut req = BytesMut::with_capacity(32 + bytes.len());
 
     req.put_u32(WireOp::ExecImmediate as u32);
     req.put_u32(tr_handle);
@@ -621,6 +622,9 @@ pub fn exec_immediate(
     req.put_wire_bytes(&bytes);
     req.put_u32(0); // TODO: parameters
     req.put_u32(BUFFER_LENGTH);
+    if version >= ProtocolVersion::V20 {
+        req.put_u32(0); // p_sqlst_flags (xdr_short)
+    }
 
     Ok(req.freeze())
 }
@@ -643,9 +647,23 @@ pub fn prepare_statement(
     dialect: u32,
     query: &str,
     charset: &Charset,
+    version: ProtocolVersion,
+) -> Result<Bytes, FbError> {
+    prepare_statement_with_flags(tr_handle, stmt_handle, dialect, query, charset, version, 0)
+}
+
+/// Prepare statement request with explicit `p_sqlst_flags` (sent on protocol 20+).
+pub fn prepare_statement_with_flags(
+    tr_handle: u32,
+    stmt_handle: u32,
+    dialect: u32,
+    query: &str,
+    charset: &Charset,
+    version: ProtocolVersion,
+    flags: u16,
 ) -> Result<Bytes, FbError> {
     let bytes = charset.encode(query)?;
-    let mut req = BytesMut::with_capacity(28 + bytes.len() + XSQLDA_DESCRIBE_VARS.len());
+    let mut req = BytesMut::with_capacity(32 + bytes.len() + XSQLDA_DESCRIBE_VARS.len());
 
     req.put_u32(WireOp::PrepareStatement as u32);
     req.put_u32(tr_handle);
@@ -655,6 +673,9 @@ pub fn prepare_statement(
     req.put_wire_bytes(&XSQLDA_DESCRIBE_VARS); // Data to be returned
 
     req.put_u32(INFO_BUFFER_LENGTH);
+    if version >= ProtocolVersion::V20 {
+        req.put_u32(u32::from(flags)); // p_sqlst_flags (xdr_short)
+    }
 
     Ok(req.freeze())
 }
@@ -2418,7 +2439,7 @@ mod tests {
     /// with FB_MAX_PROTOCOL=13, the pre-fork 13.
     #[test]
     fn connect_offers_protocols_up_to_the_cap_with_ascending_weights() {
-        let all = offered_versions(19);
+        let all = offered_versions(20);
         let versions: Vec<u32> = all.iter().map(|(v, _)| *v).collect();
         assert_eq!(
             versions,
@@ -2447,6 +2468,10 @@ mod tests {
         let fb4: Vec<u32> = offered_versions(16).iter().map(|(v, _)| *v).collect();
         assert_eq!(fb4.last(), Some(&(ProtocolVersion::V16 as u32)));
         assert!(!fb4.contains(&(ProtocolVersion::V19 as u32)));
+
+        let fb5: Vec<u32> = offered_versions(19).iter().map(|(v, _)| *v).collect();
+        assert_eq!(fb5.last(), Some(&(ProtocolVersion::V19 as u32)));
+        assert!(!fb5.contains(&(ProtocolVersion::V20 as u32)));
     }
 
     #[test]
@@ -2455,8 +2480,41 @@ mod tests {
         assert_eq!(ProtocolVersion::V13.number(), 13);
         assert_eq!(ProtocolVersion::V16.number(), 16);
         assert_eq!(ProtocolVersion::V19.number(), 19);
+        assert_eq!(ProtocolVersion::V20.number(), 20);
+        assert!(ProtocolVersion::V20 > ProtocolVersion::V19);
         assert!(ProtocolVersion::V19 > ProtocolVersion::V16);
         assert!(ProtocolVersion::V16 > ProtocolVersion::V13);
+    }
+
+    /// P_SQLST (protocol.cpp): protocol 20 (`PROTOCOL_PREPARE_FLAG`) adds a
+    /// trailing `p_sqlst_flags` (`xdr_short`) to `op_prepare_statement` and
+    /// `op_exec_immediate`. Earlier protocols omit it.
+    #[test]
+    fn prepare_and_exec_immediate_append_flags_at_protocol_20() {
+        let p19 =
+            prepare_statement(1, u32::MAX, 3, "select 1", &UTF_8, ProtocolVersion::V19).unwrap();
+        let p20 =
+            prepare_statement(1, u32::MAX, 3, "select 1", &UTF_8, ProtocolVersion::V20).unwrap();
+        assert_eq!(&p20[..p19.len()], &p19[..]);
+        assert_eq!(&p20[p19.len()..], &[0, 0, 0, 0]);
+
+        let p20_flags = prepare_statement_with_flags(
+            1,
+            u32::MAX,
+            3,
+            "select 1",
+            &UTF_8,
+            ProtocolVersion::V20,
+            0x0080,
+        )
+        .unwrap();
+        assert_eq!(&p20_flags[..p19.len()], &p19[..]);
+        assert_eq!(&p20_flags[p19.len()..], &[0, 0, 0, 0x80]);
+
+        let e19 = exec_immediate(1, 3, "commit", &UTF_8, ProtocolVersion::V19).unwrap();
+        let e20 = exec_immediate(1, 3, "commit", &UTF_8, ProtocolVersion::V20).unwrap();
+        assert_eq!(&e20[..e19.len()], &e19[..]);
+        assert_eq!(&e20[e19.len()..], &[0, 0, 0, 0]);
     }
 
     /// P_SQLDATA (protocol.cpp): timeout from 16, cursor flags from 18, inline

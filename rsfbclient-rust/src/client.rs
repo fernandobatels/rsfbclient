@@ -50,16 +50,16 @@ fn fetch_batch_size() -> u32 {
         .unwrap_or(200)
 }
 
-/// Highest wire protocol version offered to the server (10..=19), defaults to
-/// 19. `FB_MAX_PROTOCOL=13` is the escape hatch back to the pre-fork
+/// Highest wire protocol version offered to the server (10..=20), defaults to
+/// 20. `FB_MAX_PROTOCOL=13` is the escape hatch back to the pre-fork
 /// negotiation (Firebird 3+ then stays at protocol 13: no inline blobs, but
-/// also none of the version-gated execute fields).
+/// also none of the version-gated execute or prepare fields).
 fn max_protocol() -> u16 {
     env::var("FB_MAX_PROTOCOL")
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
-        .map(|n| n.clamp(10, 19))
-        .unwrap_or(19)
+        .map(|n| n.clamp(10, 20))
+        .unwrap_or(20)
 }
 
 /// Largest blob (data + 2-byte segment framing) the server may inline with a
@@ -1356,6 +1356,7 @@ impl FirebirdWireConnection {
             dialect as u32,
             sql,
             &self.charset,
+            self.version,
         )?)?;
         self.socket.flush()?;
 
@@ -1395,6 +1396,7 @@ impl FirebirdWireConnection {
             dialect as u32,
             sql,
             &self.charset,
+            self.version,
         )?)?;
         self.socket.flush()?;
 
