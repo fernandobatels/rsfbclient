@@ -129,6 +129,18 @@ impl TransactionConfiguration {
     /// Encode the transaction options, reserving one table for protected write.
     /// Supply a catalog identifier in the attachment character set, without quotes.
     pub fn parameter_buffer_reserving(self, table: &[u8]) -> Result<Vec<u8>, FbError> {
+        self.parameter_buffer_reserving_in_schema(None, table)
+    }
+
+    /// Encode the transaction options, reserving one table for protected write
+    /// and optionally qualifying it with a Firebird 6+ schema
+    /// (`isc_tpb_lock_table_schema`).
+    /// Supply catalog identifiers in the attachment character set, without quotes.
+    pub fn parameter_buffer_reserving_in_schema(
+        self,
+        schema: Option<&[u8]>,
+        table: &[u8],
+    ) -> Result<Vec<u8>, FbError> {
         let length = u8::try_from(table.len())
             .map_err(|_| "Reserved table name exceeds the Firebird identifier length")?;
         if length == 0 || table.contains(&0) {
@@ -137,6 +149,15 @@ impl TransactionConfiguration {
         let mut buffer = self.parameter_buffer();
         buffer.extend([ibase::isc_tpb_lock_write as u8, length]);
         buffer.extend_from_slice(table);
+        if let Some(schema) = schema {
+            let schema_len = u8::try_from(schema.len())
+                .map_err(|_| "Reserved schema name exceeds the Firebird identifier length")?;
+            if schema_len == 0 || schema.contains(&0) {
+                return Err("Reserved schema name is empty or contains a NUL byte".into());
+            }
+            buffer.extend([ibase::isc_tpb_lock_table_schema as u8, schema_len]);
+            buffer.extend_from_slice(schema);
+        }
         buffer.push(ibase::isc_tpb_protected as u8);
         Ok(buffer)
     }
@@ -149,5 +170,34 @@ impl Default for TransactionConfiguration {
             isolation: TrIsolationLevel::default(),
             lock_resolution: TrLockResolution::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserving_tpb_places_lock_table_schema_between_table_and_mode() {
+        let conf = TransactionConfiguration::default();
+        let base = conf.parameter_buffer();
+        let tpb = conf
+            .parameter_buffer_reserving_in_schema(Some(b"APP"), b"ORDERS")
+            .unwrap();
+
+        let mut expected = base;
+        expected.extend([ibase::isc_tpb_lock_write as u8, 6]);
+        expected.extend_from_slice(b"ORDERS");
+        expected.extend([ibase::isc_tpb_lock_table_schema as u8, 3]);
+        expected.extend_from_slice(b"APP");
+        expected.push(ibase::isc_tpb_protected as u8);
+        assert_eq!(tpb, expected);
+
+        assert!(conf
+            .parameter_buffer_reserving_in_schema(Some(b""), b"ORDERS")
+            .is_err());
+        assert!(conf
+            .parameter_buffer_reserving_in_schema(Some(b"A\0B"), b"ORDERS")
+            .is_err());
     }
 }

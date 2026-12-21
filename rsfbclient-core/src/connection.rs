@@ -110,6 +110,21 @@ pub trait FirebirdClientSqlOps {
         Err("This client does not support table reservation".into())
     }
 
+    /// Start a transaction reserving a table for protected write, optionally
+    /// qualified with a Firebird 6+ schema (`isc_tpb_lock_table_schema`).
+    fn begin_transaction_reserving_in_schema(
+        &mut self,
+        database: &mut Self::DbHandle,
+        configuration: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
+        if schema.is_some() {
+            return Err("This client does not support schema-qualified table reservation".into());
+        }
+        self.begin_transaction_reserving(database, configuration, table)
+    }
+
     /// Commit / Rollback a transaction
     fn transaction_operation(
         &mut self,
@@ -151,6 +166,23 @@ pub trait FirebirdClientSqlOps {
         _statement: &mut Self::StmtHandle,
     ) -> Result<(Vec<crate::ParameterDesc>, Vec<crate::ColumnDesc>), FbError> {
         Err("This client does not expose prepared statement metadata".into())
+    }
+
+    /// Set a per-statement execution timeout in milliseconds (`p_sqldata_timeout`,
+    /// wire protocol 16 / Firebird 4+). Passing `0` clears the override so the
+    /// session default applies.
+    ///
+    /// Supported on the `pure_rust` backend; the legacy `isc_*` native C API
+    /// does not expose a per-statement timeout parameter.
+    fn set_statement_timeout(
+        &mut self,
+        _statement: &mut Self::StmtHandle,
+        _timeout_ms: u32,
+    ) -> Result<(), FbError> {
+        Err(
+            "Per-statement execution timeouts require the pure_rust client with Firebird 4+ (protocol 16); use SET STATEMENT TIMEOUT SQL for session-level timeouts"
+                .into(),
+        )
     }
 
     /// The access plan the server chose for a prepared statement (see
@@ -253,6 +285,59 @@ pub trait FirebirdClientSqlOps {
             .map(|_| ())
     }
 
+    /// Open a scrollable result cursor (`CURSOR_TYPE_SCROLLABLE`, Firebird 5+ /
+    /// wire protocol 18+).
+    ///
+    /// Supported on the `pure_rust` backend; returns a clear error on older
+    /// protocols or on the legacy `isc_*` native backend.
+    fn execute_scrollable_cursor(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        _tr_handle: &mut Self::TrHandle,
+        _stmt_handle: &mut Self::StmtHandle,
+        _params: Vec<SqlType>,
+    ) -> Result<(), FbError> {
+        Err(
+            "Scrollable cursors require the pure_rust client with Firebird 5+ (protocol 18 or later)"
+                .into(),
+        )
+    }
+
+    /// Fetch a row at a scrolled position from an open scrollable cursor
+    /// (`op_fetch_scroll`, Firebird 5+ / wire protocol 18+).
+    fn fetch_scroll(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        _tr_handle: &mut Self::TrHandle,
+        _stmt_handle: &mut Self::StmtHandle,
+        _scroll: CursorScroll,
+    ) -> Result<Option<Vec<Column>>, FbError> {
+        Err(
+            "Scrollable cursors require the pure_rust client with Firebird 5+ (protocol 18 or later)"
+                .into(),
+        )
+    }
+
+    /// Execute a prepared DML statement against multiple parameter rows in one
+    /// Firebird 4+ batch (`op_batch_create` / `op_batch_msg` / `op_batch_exec`,
+    /// wire protocol 17+).
+    ///
+    /// Supported on the `pure_rust` backend; returns a clear error on older
+    /// protocols or on the legacy `isc_*` native backend.
+    fn execute_batch(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        _tr_handle: &mut Self::TrHandle,
+        _stmt_handle: &mut Self::StmtHandle,
+        _rows: Vec<Vec<SqlType>>,
+        _options: crate::BatchOptions,
+    ) -> Result<crate::BatchCompletionState, FbError> {
+        Err(
+            "Batch execution requires the pure_rust client with Firebird 4+ (protocol 17 or later)"
+                .into(),
+        )
+    }
+
     /// Execute the prepared statement
     /// with input and output parameters.
     ///
@@ -318,6 +403,25 @@ impl FromStr for Dialect {
 pub enum FreeStmtOp {
     Close = ibase::DSQL_close as u8,
     Drop = ibase::DSQL_drop as u8,
+}
+
+/// Cursor movement for Firebird 5+ scrollable cursors (`op_fetch_scroll`,
+/// wire protocol 18+).
+#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+pub enum CursorScroll {
+    /// Move forward by one row (`fetch_next`).
+    Next,
+    /// Move backward by one row (`fetch_prior`).
+    Prior,
+    /// Move to the first row (`fetch_first`).
+    First,
+    /// Move to the last row (`fetch_last`).
+    Last,
+    /// Move to a 1-based absolute row position (`fetch_absolute`; negative
+    /// counts backward from the end).
+    Absolute(i32),
+    /// Move by a signed offset relative to the current row (`fetch_relative`).
+    Relative(i32),
 }
 
 #[repr(u8)]

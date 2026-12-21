@@ -34,13 +34,26 @@ impl<C: FirebirdClient> Array<'_, Connection<C>> {
         bounds: &[(i32, i32)],
         element: rsfbclient_core::ArrayElement,
     ) -> Result<Vec<u8>, FbError> {
+        self.read_array_in_schema(id, None, relation, field, bounds, element)
+    }
+
+    /// Read a typed ARRAY slice, optionally qualified with a Firebird 6+ schema.
+    pub fn read_array_in_schema(
+        &mut self,
+        id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        element: rsfbclient_core::ArrayElement,
+    ) -> Result<Vec<u8>, FbError> {
         if !self.connection.in_transaction {
             return Err(
                 "An ARRAY slice requires the active transaction that fetched its identifier".into(),
             );
         }
         self.connection.with_transaction(|tr| {
-            ArrayReadContext::read_array(tr, id, relation, field, bounds, element)
+            ArrayReadContext::read_array_in_schema(tr, id, schema, relation, field, bounds, element)
         })
     }
 
@@ -53,13 +66,32 @@ impl<C: FirebirdClient> Array<'_, Connection<C>> {
         element: rsfbclient_core::ArrayElement,
         values: &[u8],
     ) -> Result<rsfbclient_core::ArrayId, FbError> {
+        self.put_array_in_schema(temporary, None, relation, field, bounds, element, values)
+    }
+
+    /// Write a typed ARRAY slice, optionally qualified with a Firebird 6+ schema.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_array_in_schema(
+        &mut self,
+        temporary: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        element: rsfbclient_core::ArrayElement,
+        values: &[u8],
+    ) -> Result<rsfbclient_core::ArrayId, FbError> {
         if temporary.high != 0 {
             return Err("ARRAY slice writes require a new or temporary array identifier".into());
         }
         if !self.connection.in_transaction {
             return Err("An ARRAY write requires an active transaction".into());
         }
-        let slice = rsfbclient_core::ArraySlice::new(
+        let encoded_schema = schema
+            .map(|s| self.connection.cli.encode_text(s))
+            .transpose()?;
+        let slice = rsfbclient_core::ArraySlice::new_in_schema(
+            encoded_schema.as_deref(),
             &self.connection.cli.encode_text(relation)?,
             &self.connection.cli.encode_text(field)?,
             bounds,
@@ -84,13 +116,25 @@ impl<C: FirebirdClient> Array<'_, Connection<C>> {
         field: &str,
         bounds: &[(i32, i32)],
     ) -> Result<Vec<i32>, FbError> {
+        self.read_integer_array_in_schema(id, None, relation, field, bounds)
+    }
+
+    /// Read an INTEGER ARRAY slice, optionally qualified with a Firebird 6+ schema.
+    pub fn read_integer_array_in_schema(
+        &mut self,
+        id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+    ) -> Result<Vec<i32>, FbError> {
         if !self.connection.in_transaction {
             return Err(
                 "An ARRAY slice requires the active transaction that fetched its identifier".into(),
             );
         }
         self.connection.with_transaction(|tr| {
-            ArrayReadContext::read_integer_array(tr, id, relation, field, bounds)
+            ArrayReadContext::read_integer_array_in_schema(tr, id, schema, relation, field, bounds)
         })
     }
 
@@ -101,8 +145,28 @@ impl<C: FirebirdClient> Array<'_, Connection<C>> {
         bounds: &[(i32, i32)],
         values: &[i32],
     ) -> Result<rsfbclient_core::ArrayId, FbError> {
-        self.put_integer_array(
+        self.put_integer_array_in_schema(
             rsfbclient_core::ArrayId::default(),
+            None,
+            relation,
+            field,
+            bounds,
+            values,
+        )
+    }
+
+    /// Allocate and fill a new INTEGER ARRAY in a Firebird 6+ schema.
+    pub fn create_integer_array_in_schema(
+        &mut self,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        values: &[i32],
+    ) -> Result<rsfbclient_core::ArrayId, FbError> {
+        self.put_integer_array_in_schema(
+            rsfbclient_core::ArrayId::default(),
+            schema,
             relation,
             field,
             bounds,
@@ -120,13 +184,30 @@ impl<C: FirebirdClient> Array<'_, Connection<C>> {
         bounds: &[(i32, i32)],
         values: &[i32],
     ) -> Result<rsfbclient_core::ArrayId, FbError> {
+        self.put_integer_array_in_schema(temporary, None, relation, field, bounds, values)
+    }
+
+    /// Fill a slice of a temporary INTEGER array, optionally qualified with a Firebird 6+ schema.
+    pub fn put_integer_array_in_schema(
+        &mut self,
+        temporary: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        values: &[i32],
+    ) -> Result<rsfbclient_core::ArrayId, FbError> {
         if temporary.high != 0 {
             return Err("ARRAY slice writes require a new or temporary array identifier".into());
         }
         if !self.connection.in_transaction {
             return Err("An ARRAY write requires an active transaction".into());
         }
-        let slice = rsfbclient_core::IntegerArraySlice::new(
+        let encoded_schema = schema
+            .map(|s| self.connection.cli.encode_text(s))
+            .transpose()?;
+        let slice = rsfbclient_core::IntegerArraySlice::new_in_schema(
+            encoded_schema.as_deref(),
             &self.connection.cli.encode_text(relation)?,
             &self.connection.cli.encode_text(field)?,
             bounds,
@@ -152,19 +233,32 @@ impl Array<'_> {
         bounds: &[(i32, i32)],
         element: rsfbclient_core::ArrayElement,
     ) -> Result<Vec<u8>, FbError> {
+        self.read_array_in_schema(id, None, relation, field, bounds, element)
+    }
+
+    /// Read a typed ARRAY slice, optionally qualified with a Firebird 6+ schema.
+    pub fn read_array_in_schema(
+        &mut self,
+        id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        element: rsfbclient_core::ArrayElement,
+    ) -> Result<Vec<u8>, FbError> {
         match &mut self.connection.inner {
             #[cfg(feature = "linking")]
-            TypeConnectionContainer::NativeDynLink(c) => {
-                c.arrays().read_array(id, relation, field, bounds, element)
-            }
+            TypeConnectionContainer::NativeDynLink(c) => c
+                .arrays()
+                .read_array_in_schema(id, schema, relation, field, bounds, element),
             #[cfg(feature = "dynamic_loading")]
-            TypeConnectionContainer::NativeDynLoad(c) => {
-                c.arrays().read_array(id, relation, field, bounds, element)
-            }
+            TypeConnectionContainer::NativeDynLoad(c) => c
+                .arrays()
+                .read_array_in_schema(id, schema, relation, field, bounds, element),
             #[cfg(feature = "pure_rust")]
-            TypeConnectionContainer::PureRust(c) => {
-                c.arrays().read_array(id, relation, field, bounds, element)
-            }
+            TypeConnectionContainer::PureRust(c) => c
+                .arrays()
+                .read_array_in_schema(id, schema, relation, field, bounds, element),
         }
     }
 
@@ -177,19 +271,34 @@ impl Array<'_> {
         element: rsfbclient_core::ArrayElement,
         values: &[u8],
     ) -> Result<rsfbclient_core::ArrayId, FbError> {
+        self.put_array_in_schema(id, None, relation, field, bounds, element, values)
+    }
+
+    /// Write a typed ARRAY slice, optionally qualified with a Firebird 6+ schema.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_array_in_schema(
+        &mut self,
+        id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        element: rsfbclient_core::ArrayElement,
+        values: &[u8],
+    ) -> Result<rsfbclient_core::ArrayId, FbError> {
         match &mut self.connection.inner {
             #[cfg(feature = "linking")]
             TypeConnectionContainer::NativeDynLink(c) => c
                 .arrays()
-                .put_array(id, relation, field, bounds, element, values),
+                .put_array_in_schema(id, schema, relation, field, bounds, element, values),
             #[cfg(feature = "dynamic_loading")]
             TypeConnectionContainer::NativeDynLoad(c) => c
                 .arrays()
-                .put_array(id, relation, field, bounds, element, values),
+                .put_array_in_schema(id, schema, relation, field, bounds, element, values),
             #[cfg(feature = "pure_rust")]
             TypeConnectionContainer::PureRust(c) => c
                 .arrays()
-                .put_array(id, relation, field, bounds, element, values),
+                .put_array_in_schema(id, schema, relation, field, bounds, element, values),
         }
     }
 
@@ -200,19 +309,31 @@ impl Array<'_> {
         field: &str,
         bounds: &[(i32, i32)],
     ) -> Result<Vec<i32>, FbError> {
+        self.read_integer_array_in_schema(id, None, relation, field, bounds)
+    }
+
+    /// Read an INTEGER ARRAY slice, optionally qualified with a Firebird 6+ schema.
+    pub fn read_integer_array_in_schema(
+        &mut self,
+        id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+    ) -> Result<Vec<i32>, FbError> {
         match &mut self.connection.inner {
             #[cfg(feature = "linking")]
-            TypeConnectionContainer::NativeDynLink(c) => {
-                c.arrays().read_integer_array(id, relation, field, bounds)
-            }
+            TypeConnectionContainer::NativeDynLink(c) => c
+                .arrays()
+                .read_integer_array_in_schema(id, schema, relation, field, bounds),
             #[cfg(feature = "dynamic_loading")]
-            TypeConnectionContainer::NativeDynLoad(c) => {
-                c.arrays().read_integer_array(id, relation, field, bounds)
-            }
+            TypeConnectionContainer::NativeDynLoad(c) => c
+                .arrays()
+                .read_integer_array_in_schema(id, schema, relation, field, bounds),
             #[cfg(feature = "pure_rust")]
-            TypeConnectionContainer::PureRust(c) => {
-                c.arrays().read_integer_array(id, relation, field, bounds)
-            }
+            TypeConnectionContainer::PureRust(c) => c
+                .arrays()
+                .read_integer_array_in_schema(id, schema, relation, field, bounds),
         }
     }
 
@@ -223,8 +344,28 @@ impl Array<'_> {
         bounds: &[(i32, i32)],
         values: &[i32],
     ) -> Result<rsfbclient_core::ArrayId, FbError> {
-        self.put_integer_array(
+        self.put_integer_array_in_schema(
             rsfbclient_core::ArrayId::default(),
+            None,
+            relation,
+            field,
+            bounds,
+            values,
+        )
+    }
+
+    /// Allocate and fill a new INTEGER ARRAY in a Firebird 6+ schema.
+    pub fn create_integer_array_in_schema(
+        &mut self,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        values: &[i32],
+    ) -> Result<rsfbclient_core::ArrayId, FbError> {
+        self.put_integer_array_in_schema(
+            rsfbclient_core::ArrayId::default(),
+            schema,
             relation,
             field,
             bounds,
@@ -242,19 +383,32 @@ impl Array<'_> {
         bounds: &[(i32, i32)],
         values: &[i32],
     ) -> Result<rsfbclient_core::ArrayId, FbError> {
+        self.put_integer_array_in_schema(temporary, None, relation, field, bounds, values)
+    }
+
+    /// Fill a slice of a temporary INTEGER array, optionally qualified with a Firebird 6+ schema.
+    pub fn put_integer_array_in_schema(
+        &mut self,
+        temporary: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        values: &[i32],
+    ) -> Result<rsfbclient_core::ArrayId, FbError> {
         match &mut self.connection.inner {
             #[cfg(feature = "linking")]
             TypeConnectionContainer::NativeDynLink(c) => c
                 .arrays()
-                .put_integer_array(temporary, relation, field, bounds, values),
+                .put_integer_array_in_schema(temporary, schema, relation, field, bounds, values),
             #[cfg(feature = "dynamic_loading")]
             TypeConnectionContainer::NativeDynLoad(c) => c
                 .arrays()
-                .put_integer_array(temporary, relation, field, bounds, values),
+                .put_integer_array_in_schema(temporary, schema, relation, field, bounds, values),
             #[cfg(feature = "pure_rust")]
             TypeConnectionContainer::PureRust(c) => c
                 .arrays()
-                .put_integer_array(temporary, relation, field, bounds, values),
+                .put_integer_array_in_schema(temporary, schema, relation, field, bounds, values),
         }
     }
 }
@@ -264,6 +418,17 @@ pub trait ArrayReadContext {
     fn read_array(
         &mut self,
         id: rsfbclient_core::ArrayId,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
+        element: rsfbclient_core::ArrayElement,
+    ) -> Result<Vec<u8>, FbError> {
+        self.read_array_in_schema(id, None, relation, field, bounds, element)
+    }
+    fn read_array_in_schema(
+        &mut self,
+        id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
         relation: &str,
         field: &str,
         bounds: &[(i32, i32)],
@@ -280,19 +445,32 @@ pub trait ArrayReadContext {
         relation: &str,
         field: &str,
         bounds: &[(i32, i32)],
+    ) -> Result<Vec<i32>, FbError> {
+        self.read_integer_array_in_schema(id, None, relation, field, bounds)
+    }
+    fn read_integer_array_in_schema(
+        &mut self,
+        id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
+        relation: &str,
+        field: &str,
+        bounds: &[(i32, i32)],
     ) -> Result<Vec<i32>, FbError>;
 }
 
 impl<C: rsfbclient_core::FirebirdClient> ArrayReadContext for crate::Transaction<'_, C> {
-    fn read_array(
+    fn read_array_in_schema(
         &mut self,
         id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
         relation: &str,
         field: &str,
         bounds: &[(i32, i32)],
         element: rsfbclient_core::ArrayElement,
     ) -> Result<Vec<u8>, FbError> {
-        let slice = rsfbclient_core::ArraySlice::new(
+        let encoded_schema = schema.map(|s| self.conn.cli.encode_text(s)).transpose()?;
+        let slice = rsfbclient_core::ArraySlice::new_in_schema(
+            encoded_schema.as_deref(),
             &self.conn.cli.encode_text(relation)?,
             &self.conn.cli.encode_text(field)?,
             bounds,
@@ -310,14 +488,17 @@ impl<C: rsfbclient_core::FirebirdClient> ArrayReadContext for crate::Transaction
         self.query(sql, params)
     }
 
-    fn read_integer_array(
+    fn read_integer_array_in_schema(
         &mut self,
         id: rsfbclient_core::ArrayId,
+        schema: Option<&str>,
         relation: &str,
         field: &str,
         bounds: &[(i32, i32)],
     ) -> Result<Vec<i32>, FbError> {
-        let slice = rsfbclient_core::IntegerArraySlice::new(
+        let encoded_schema = schema.map(|s| self.conn.cli.encode_text(s)).transpose()?;
+        let slice = rsfbclient_core::IntegerArraySlice::new_in_schema(
+            encoded_schema.as_deref(),
             &self.conn.cli.encode_text(relation)?,
             &self.conn.cli.encode_text(field)?,
             bounds,

@@ -14,7 +14,7 @@ use crate::{
     arc4::*,
     blr,
     chacha::ChaCha,
-    consts::{AuthPluginType, ProtocolVersion, WireOp},
+    consts::{AuthPluginType, ProtocolVersion, WireOp, CURSOR_TYPE_SCROLLABLE},
     events::*,
     raw::RawValue,
     srp::*,
@@ -144,6 +144,7 @@ pub struct RustFbClientAttachmentConfig {
     pub user: String,
     pub pass: String,
     pub role_name: Option<String>,
+    pub search_path: Option<String>,
 }
 
 /// A Connection to a firebird server
@@ -210,6 +211,8 @@ pub struct StmtHandleData {
     /// buffer and the per-column move loop.
     has_blob: bool,
     blob_fetch: BlobFetchMode,
+    /// Per-statement execution timeout in milliseconds (protocol 16+, 0 = session default).
+    timeout_ms: u32,
 }
 
 impl RustFbClient {
@@ -303,10 +306,8 @@ impl FirebirdClientDbOps for RustFbClient {
         let db_name = config.db_name.as_str();
         let user = config.user.as_str();
         let pass = config.pass.as_str();
-        let role = match &config.role_name {
-            Some(ro) => Some(ro.as_str()),
-            None => None,
-        };
+        let role = config.role_name.as_deref();
+        let search_path = config.search_path.as_deref();
 
         // Take the existing connection, or connects
         let mut conn = match self.conn.take() {
@@ -321,8 +322,15 @@ impl FirebirdClientDbOps for RustFbClient {
             )?,
         };
 
-        let attach_result =
-            conn.attach_database(db_name, user, pass, role, dialect, no_db_triggers);
+        let attach_result = conn.attach_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            role,
+            search_path,
+            dialect,
+            no_db_triggers,
+        );
 
         // Put the connection back
         self.conn.replace(conn);
@@ -377,10 +385,8 @@ impl FirebirdClientDbOps for RustFbClient {
         let db_name = config.db_name.as_str();
         let user = config.user.as_str();
         let pass = config.pass.as_str();
-        let role = match &config.role_name {
-            Some(ro) => Some(ro.as_str()),
-            None => None,
-        };
+        let role = config.role_name.as_deref();
+        let search_path = config.search_path.as_deref();
 
         // Take the existing connection, or connects
         let mut conn = match self.conn.take() {
@@ -395,7 +401,15 @@ impl FirebirdClientDbOps for RustFbClient {
             )?,
         };
 
-        let attach_result = conn.create_database(db_name, user, pass, page_size, role, dialect);
+        let attach_result = conn.create_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            page_size,
+            role,
+            search_path,
+            dialect,
+        );
 
         // Put the connection back
         self.conn.replace(conn);
@@ -545,9 +559,23 @@ impl FirebirdClientSqlOps for RustFbClient {
         confs: TransactionConfiguration,
         table: &str,
     ) -> Result<Self::TrHandle, FbError> {
+        self.begin_transaction_reserving_in_schema(db_handle, confs, None, table)
+    }
+
+    fn begin_transaction_reserving_in_schema(
+        &mut self,
+        db_handle: &mut Self::DbHandle,
+        confs: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
         let conn = self.conn.as_mut().ok_or("Firebird is not attached")?;
+        let schema = schema.map(|s| conn.charset.encode(s)).transpose()?;
         let table = conn.charset.encode(table)?;
-        conn.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
+        conn.begin_transaction_with_buffer(
+            db_handle,
+            &confs.parameter_buffer_reserving_in_schema(schema.as_deref(), &table)?,
+        )
     }
 
     fn transaction_operation(
@@ -653,6 +681,18 @@ impl FirebirdClientSqlOps for RustFbClient {
         })
     }
 
+    fn set_statement_timeout(
+        &mut self,
+        statement: &mut Self::StmtHandle,
+        timeout_ms: u32,
+    ) -> Result<(), FbError> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| FbError::from("Client is not connected"))?;
+        conn.set_statement_timeout(statement, timeout_ms)
+    }
+
     fn statement_plan(
         &mut self,
         statement: &mut Self::StmtHandle,
@@ -706,6 +746,47 @@ impl FirebirdClientSqlOps for RustFbClient {
         self.conn
             .as_mut()
             .map(|conn| conn.execute_cursor(tr_handle, stmt_handle, &params))
+            .unwrap_or_else(err_client_not_connected)
+    }
+
+    fn execute_scrollable_cursor(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        tr_handle: &mut Self::TrHandle,
+        stmt_handle: &mut Self::StmtHandle,
+        params: Vec<SqlType>,
+    ) -> Result<(), FbError> {
+        stmt_handle.blob_fetch = self.blob_fetch;
+        self.conn
+            .as_mut()
+            .map(|conn| conn.execute_scrollable_cursor(tr_handle, stmt_handle, &params))
+            .unwrap_or_else(err_client_not_connected)
+    }
+
+    fn fetch_scroll(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        tr_handle: &mut Self::TrHandle,
+        stmt_handle: &mut Self::StmtHandle,
+        scroll: CursorScroll,
+    ) -> Result<Option<Vec<Column>>, FbError> {
+        self.conn
+            .as_mut()
+            .map(|conn| conn.fetch_scroll(tr_handle, stmt_handle, scroll))
+            .unwrap_or_else(err_client_not_connected)
+    }
+
+    fn execute_batch(
+        &mut self,
+        _db_handle: &mut Self::DbHandle,
+        tr_handle: &mut Self::TrHandle,
+        stmt_handle: &mut Self::StmtHandle,
+        rows: Vec<Vec<SqlType>>,
+        options: BatchOptions,
+    ) -> Result<BatchCompletionState, FbError> {
+        self.conn
+            .as_mut()
+            .map(|conn| conn.execute_batch(tr_handle, stmt_handle, &rows, options))
             .unwrap_or_else(err_client_not_connected)
     }
 
@@ -1107,7 +1188,23 @@ impl FirebirdWireConnection {
         role_name: Option<&str>,
         dialect: Dialect,
     ) -> Result<DbHandle, FbError> {
-        self.socket.write_all(&create(
+        self.create_database_with_search_path(
+            db_name, user, pass, page_size, role_name, None, dialect,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_database_with_search_path(
+        &mut self,
+        db_name: &str,
+        user: &str,
+        pass: &str,
+        page_size: Option<u32>,
+        role_name: Option<&str>,
+        search_path: Option<&str>,
+        dialect: Dialect,
+    ) -> Result<DbHandle, FbError> {
+        self.socket.write_all(&create_with_search_path(
             db_name,
             user,
             pass,
@@ -1115,6 +1212,7 @@ impl FirebirdWireConnection {
             self.charset.clone(),
             page_size,
             role_name,
+            search_path,
             dialect,
             self.auth_plugin.as_ref(),
             &self.srp_key,
@@ -1136,13 +1234,36 @@ impl FirebirdWireConnection {
         dialect: Dialect,
         no_db_triggers: bool,
     ) -> Result<DbHandle, FbError> {
-        self.socket.write_all(&attach(
+        self.attach_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            role_name,
+            None,
+            dialect,
+            no_db_triggers,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attach_database_with_search_path(
+        &mut self,
+        db_name: &str,
+        user: &str,
+        pass: &str,
+        role_name: Option<&str>,
+        search_path: Option<&str>,
+        dialect: Dialect,
+        no_db_triggers: bool,
+    ) -> Result<DbHandle, FbError> {
+        self.socket.write_all(&attach_with_search_path(
             db_name,
             user,
             pass,
             self.version,
             self.charset.clone(),
             role_name,
+            search_path,
             dialect,
             no_db_triggers,
             self.auth_plugin.as_ref(),
@@ -1484,8 +1605,26 @@ impl FirebirdWireConnection {
                 fetch_error: None,
                 has_blob,
                 blob_fetch: BlobFetchMode::Eager,
+                timeout_ms: 0,
             },
         ))
+    }
+
+    /// Configure a per-statement execution timeout in milliseconds (`p_sqldata_timeout`).
+    /// Requires wire protocol 16+ (Firebird 4+); passing `0` clears the override.
+    pub fn set_statement_timeout(
+        &mut self,
+        stmt_handle: &mut StmtHandleData,
+        timeout_ms: u32,
+    ) -> Result<(), FbError> {
+        if timeout_ms > 0 && self.version < ProtocolVersion::V16 {
+            return Err(
+                "Per-statement execution timeouts require Firebird 4+ (protocol 16 or later)"
+                    .into(),
+            );
+        }
+        stmt_handle.timeout_ms = timeout_ms;
+        Ok(())
     }
 
     /// Closes or drops a statement
@@ -1513,6 +1652,29 @@ impl FirebirdWireConnection {
         stmt_handle: &mut StmtHandleData,
         params: &[SqlType],
     ) -> Result<(), FbError> {
+        self.execute_cursor_with_flags(tr_handle, stmt_handle, params, 0)
+    }
+
+    /// Execute the prepared statement with `CURSOR_TYPE_SCROLLABLE` (protocol 18+).
+    pub fn execute_scrollable_cursor(
+        &mut self,
+        tr_handle: &mut TrHandle,
+        stmt_handle: &mut StmtHandleData,
+        params: &[SqlType],
+    ) -> Result<(), FbError> {
+        if self.version < ProtocolVersion::V18 {
+            return Err("Scrollable cursors require Firebird 5+ (protocol 18 or later)".into());
+        }
+        self.execute_cursor_with_flags(tr_handle, stmt_handle, params, CURSOR_TYPE_SCROLLABLE)
+    }
+
+    fn execute_cursor_with_flags(
+        &mut self,
+        tr_handle: &mut TrHandle,
+        stmt_handle: &mut StmtHandleData,
+        params: &[SqlType],
+        cursor_flags: u32,
+    ) -> Result<(), FbError> {
         if params.len() != stmt_handle.param_count {
             return Err(format!(
                 "Tried to execute a statement that has {} parameters while providing {}",
@@ -1532,12 +1694,14 @@ impl FirebirdWireConnection {
         // Execute
         let params = blr::params_to_blr(self, tr_handle, params)?;
 
-        self.socket.write_all(&execute(
+        self.socket.write_all(&execute_with_options(
             tr_handle.0,
             stmt_handle.handle.0,
             &params.blr,
             &params.values,
             self.version,
+            stmt_handle.timeout_ms,
+            cursor_flags,
             match stmt_handle.blob_fetch {
                 BlobFetchMode::Eager => self.inline_blob_size,
                 BlobFetchMode::Deferred => 0,
@@ -1548,6 +1712,91 @@ impl FirebirdWireConnection {
         self.read_response()?;
 
         Ok(())
+    }
+
+    /// Execute a prepared DML statement against multiple parameter rows using
+    /// Firebird 4+ batch operations (`op_batch_create` / `op_batch_msg` /
+    /// `op_batch_exec` / `op_batch_rls`, wire protocol 17+).
+    pub fn execute_batch(
+        &mut self,
+        tr_handle: &mut TrHandle,
+        stmt_handle: &mut StmtHandleData,
+        rows: &[Vec<SqlType>],
+        options: BatchOptions,
+    ) -> Result<BatchCompletionState, FbError> {
+        if self.version < ProtocolVersion::V17 {
+            return Err("Batch execution requires Firebird 4+ (protocol 17 or later)".into());
+        }
+        if rows.is_empty() {
+            return Ok(BatchCompletionState::default());
+        }
+        for (idx, row) in rows.iter().enumerate() {
+            if row.len() != stmt_handle.param_count {
+                return Err(format!(
+                    "Batch row {idx} has {} parameters while the statement expects {}",
+                    row.len(),
+                    stmt_handle.param_count
+                )
+                .into());
+            }
+        }
+
+        let encoded = blr::batch_params_to_blr(self, tr_handle, rows)?;
+        let pb = options.parameter_buffer();
+
+        // Create batch (lazy) and sync to verify it opened before streaming messages.
+        self.socket
+            .write_all(&batch_create(stmt_handle.handle.0, &encoded.blr, 0, &pb))?;
+        self.lazy_count += 1;
+        self.socket.write_all(&batch_sync())?;
+        self.socket.flush()?;
+        self.read_response()?;
+
+        // Send messages (lazy) and execute in one round-trip.
+        let exec_result = (|| -> Result<BatchCompletionState, FbError> {
+            self.socket.write_all(&batch_msg(
+                stmt_handle.handle.0,
+                rows.len() as u32,
+                &encoded.values,
+            ))?;
+            self.lazy_count += 1;
+            self.socket
+                .write_all(&batch_exec(stmt_handle.handle.0, tr_handle.0))?;
+            self.socket.flush()?;
+
+            read_with(
+                &mut self.socket,
+                &mut self.buff,
+                &mut self.pending,
+                &mut self.lazy_count,
+                |resp, lazy_count| {
+                    let op_code = skip_lazy_responses(resp, lazy_count)?;
+                    if op_code == WireOp::BatchCs as u32 {
+                        parse_batch_cs(resp)
+                    } else if op_code == WireOp::Response as u32 {
+                        parse_response(resp)?;
+                        Err("Unexpected op_response after op_batch_exec".into())
+                    } else {
+                        err_conn_rejected(op_code)
+                    }
+                },
+            )
+        })();
+
+        // Always release the server-side batch handle (lazy response).
+        let rls_result = self
+            .socket
+            .write_all(&batch_rls(stmt_handle.handle.0))
+            .and_then(|()| self.socket.flush());
+        if rls_result.is_ok() {
+            self.lazy_count += 1;
+        }
+
+        match (exec_result, rls_result) {
+            (Ok(cs), Ok(())) => Ok(cs),
+            (Err(err), _) => Err(err),
+            (Ok(_), Err(io_err)) => Err(io_err.into()),
+        }
     }
 
     /// Execute and request the affected-row count for non-cursor callers.
@@ -1595,13 +1844,15 @@ impl FirebirdWireConnection {
 
         let params = blr::params_to_blr(self, tr_handle, params)?;
 
-        self.socket.write_all(&execute2(
+        self.socket.write_all(&execute2_with_options(
             tr_handle.0,
             stmt_handle.handle.0,
             &params.blr,
             &params.values,
             &stmt_handle.blr,
             self.version,
+            stmt_handle.timeout_ms,
+            0,
             match stmt_handle.blob_fetch {
                 BlobFetchMode::Eager => self.inline_blob_size,
                 BlobFetchMode::Deferred => 0,
@@ -1660,6 +1911,47 @@ impl FirebirdWireConnection {
 
     /// Requests `count` rows in one op_fetch and reads every op_fetch_response
     /// that arrives, filling `stmt_handle.prefetched`.
+    /// Fetch a single row at a scrolled position from an open scrollable cursor
+    /// (`op_fetch_scroll`, protocol 18+).
+    pub fn fetch_scroll(
+        &mut self,
+        tr_handle: &mut TrHandle,
+        stmt_handle: &mut StmtHandleData,
+        scroll: CursorScroll,
+    ) -> Result<Option<Vec<Column>>, FbError> {
+        if self.version < ProtocolVersion::V18 {
+            return Err("Scrollable cursors require Firebird 5+ (protocol 18 or later)".into());
+        }
+        stmt_handle.prefetched.clear();
+        stmt_handle.fetch_error = None;
+        stmt_handle.cursor_eof = false;
+
+        self.socket.write_all(&fetch_scroll(
+            stmt_handle.handle.0,
+            &stmt_handle.blr,
+            scroll,
+        ))?;
+        self.socket.flush()?;
+
+        if stmt_handle.has_blob {
+            self.read_batch_deferring_blobs(tr_handle, stmt_handle, 1)?;
+        } else {
+            self.read_batch_columns(stmt_handle, 1)?;
+        }
+
+        // Reaching BOF/EOF on a scrollable cursor does not permanently close it:
+        // a later scroll (e.g. First / Last / Prior) can reposition into the result set.
+        stmt_handle.cursor_eof = false;
+
+        if let Some(row) = stmt_handle.prefetched.pop_front() {
+            Ok(Some(row))
+        } else if let Some(err) = stmt_handle.fetch_error.take() {
+            Err(err)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn fetch_batch(
         &mut self,
         tr_handle: &mut TrHandle,
@@ -2645,16 +2937,17 @@ where
     let resp = read_response(&mut socket, buff, pending, &mut 0)?;
 
     // Enable wire encryption, with the strongest plugin the server offers
-    let (plugin, cipher) = choose_wire_cipher(&resp.data, &verifier.get_key())?;
+    let (plugin, read_cipher, write_cipher) = choose_wire_cipher(&resp.data, &verifier.get_key())?;
     socket.write_all(&crypt(plugin, "Symmetric"))?;
     socket.flush()?;
 
-    socket = FbStream::Encrypted(CryptStream::new(
+    socket = FbStream::Encrypted(CryptStream::new_directional(
         match socket {
             FbStream::Plain(s, _) => s,
             _ => unreachable!("Stream was already encrypted!"),
         },
-        cipher,
+        read_cipher,
+        write_cipher,
         buff.len(),
     ));
 
@@ -2663,19 +2956,39 @@ where
     Ok(socket)
 }
 
-/// Picks the wire crypt plugin from the server's answer to `op_cont_auth`.
+/// Derive directional keys for Firebird 6 asymmetric wire encryption
+/// (`InternalCryptKey::makeAsymmetric(false)` in `src/remote/remote.cpp`):
+/// returns `(decrypt_key, encrypt_key)` = `(SHA256("ClientDirection" || key),
+/// SHA256("ServerDirection" || key))`.
+fn asymmetric_client_keys(session_key: &[u8]) -> ([u8; 32], [u8; 32]) {
+    use sha2::{Digest, Sha256};
+
+    let derive = |salt: &[u8]| -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(salt);
+        hasher.update(session_key);
+        hasher.finalize().into()
+    };
+
+    (derive(b"ClientDirection"), derive(b"ServerDirection"))
+}
+
+/// Picks the wire crypt plugin from the server's answer to `op_cont_auth`,
+/// returning `(plugin_name, read_cipher, write_cipher)`.
 ///
 /// `keys` is a list of `[tag: u8][len: u8][value]` items: tag 1 lists the
-/// plugins the server accepts (space separated) and tag 3 carries
-/// plugin-specific data as `name\0data` (the IV of the ChaCha plugins).
+/// plugins the server accepts (space separated), tag 3 carries
+/// plugin-specific data as `name\0data` (the IV of the ChaCha plugins), and
+/// tag 4 (`TAG_ASYMMETRIC`, Firebird 6+) signals directional keys.
 /// The order follows fbclient's default `WireCryptPlugin`: ChaCha64, ChaCha,
 /// Arc4. An older server that sends no list is answered with Arc4, as before.
 fn choose_wire_cipher(
     keys: &[u8],
     session_key: &[u8],
-) -> Result<(&'static str, WireCipher), FbError> {
+) -> Result<(&'static str, WireCipher, WireCipher), FbError> {
     let mut known: Option<Vec<&[u8]>> = None;
     let mut specific: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut asymmetric = false;
 
     let mut rest = keys;
     while rest.len() >= 2 {
@@ -2692,6 +3005,7 @@ fn choose_wire_cipher(
                     specific.push((&value[..nul], &value[nul + 1..]));
                 }
             }
+            4 => asymmetric = true,
             _ => {}
         }
     }
@@ -2707,16 +3021,31 @@ fn choose_wire_cipher(
             .map(|(_, data)| *data)
     };
 
+    let asymm_keys = asymmetric.then(|| asymmetric_client_keys(session_key));
+    let (read_key, write_key): (&[u8], &[u8]) = match &asymm_keys {
+        Some((read_k, write_k)) => (read_k.as_slice(), write_k.as_slice()),
+        None => (session_key, session_key),
+    };
+
     for (name, iv_len) in [("ChaCha64", 8), ("ChaCha", 16), ("ChaCha", 12)] {
         if offered(name) {
             if let Some(iv) = iv(name).filter(|iv| iv.len() >= iv_len) {
-                let cipher = ChaCha::for_session(session_key, &iv[..iv_len])?;
-                return Ok((name, WireCipher::ChaCha(cipher)));
+                let read_cipher = ChaCha::for_session(read_key, &iv[..iv_len])?;
+                let write_cipher = ChaCha::for_session(write_key, &iv[..iv_len])?;
+                return Ok((
+                    name,
+                    WireCipher::ChaCha(read_cipher),
+                    WireCipher::ChaCha(write_cipher),
+                ));
             }
         }
     }
     if offered("Arc4") {
-        return Ok(("Arc4", WireCipher::Arc4(Arc4::new(session_key))));
+        return Ok((
+            "Arc4",
+            WireCipher::Arc4(Arc4::new(read_key)),
+            WireCipher::Arc4(Arc4::new(write_key)),
+        ));
     }
 
     Err(format!(
@@ -2757,7 +3086,7 @@ fn test_choose_wire_cipher() {
     // Starting at block one must give the second block of the same stream.
     let mut keys = item(1, b"ChaCha Arc4");
     keys.extend(item(3, b"ChaCha\0abcdefghijkl\x00\x00\x00\x01"));
-    let (_, WireCipher::ChaCha(mut cipher)) = choose_wire_cipher(&keys, key).unwrap() else {
+    let (_, WireCipher::ChaCha(mut cipher), _) = choose_wire_cipher(&keys, key).unwrap() else {
         panic!("expected ChaCha");
     };
     let mut actual = [0; 64];
@@ -2777,6 +3106,42 @@ fn test_choose_wire_cipher() {
 
     // Nothing we can speak
     assert!(choose_wire_cipher(&item(1, b"Custom"), key).is_err());
+
+    // Firebird 6 TAG_ASYMMETRIC (tag 4): read uses SHA256("ClientDirection" || key),
+    // write uses SHA256("ServerDirection" || key), producing distinct streams.
+    let iv = b"\x01\x02\x03\x04\x05\x06\x07\x08";
+    let mut asymm = item(0, b"Symmetric");
+    asymm.extend(item(1, b"ChaCha64 Arc4"));
+    asymm.extend(item(4, &1u32.to_le_bytes()));
+    let mut iv_data = b"ChaCha64\0".to_vec();
+    iv_data.extend_from_slice(iv);
+    asymm.extend(item(3, &iv_data));
+
+    let (plugin, WireCipher::ChaCha(mut read_c), WireCipher::ChaCha(mut write_c)) =
+        choose_wire_cipher(&asymm, key).unwrap()
+    else {
+        panic!("expected ChaCha64");
+    };
+    assert_eq!(plugin, "ChaCha64");
+
+    let (expected_read_key, expected_write_key) = asymmetric_client_keys(key);
+    assert_ne!(expected_read_key, expected_write_key);
+
+    let mut read_out = [0u8; 32];
+    let mut write_out = [0u8; 32];
+    read_c.process(&[0; 32], &mut read_out);
+    write_c.process(&[0; 32], &mut write_out);
+    assert_ne!(read_out, write_out);
+
+    // Server encrypts with ClientDirection (client reads) and decrypts with ServerDirection (client writes).
+    let mut server_encrypt = ChaCha::for_session(&expected_read_key, iv).unwrap();
+    let mut server_decrypt = ChaCha::for_session(&expected_write_key, iv).unwrap();
+    let mut from_server = [0u8; 32];
+    let mut to_server = [0u8; 32];
+    server_encrypt.process(&[0; 32], &mut from_server);
+    server_decrypt.process(&[0; 32], &mut to_server);
+    assert_eq!(read_out, from_server);
+    assert_eq!(write_out, to_server);
 }
 
 /// Normalizes the username to uppercase, unless it is encased by `"`
@@ -2801,7 +3166,7 @@ pub struct DbHandle(u32);
 
 #[derive(Debug, Clone, Copy)]
 /// A transaction handle
-pub struct TrHandle(u32);
+pub struct TrHandle(pub(crate) u32);
 
 #[derive(Debug, Clone, Copy)]
 /// A service manager attachment handle
@@ -3551,6 +3916,7 @@ mod pipeline_tests {
             cursor_eof: false,
             has_blob: true,
             blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
         }
     }
 
@@ -3946,6 +4312,7 @@ mod cursor_execution_tests {
                 fetch_error: Some("previous fetch failed".into()),
                 has_blob: false,
                 blob_fetch: BlobFetchMode::Eager,
+                timeout_ms: 0,
             };
             let result = conn.execute_cursor(&mut TrHandle(7), &mut stmt, &[]);
             assert_eq!(result.is_err(), fail);
@@ -3961,6 +4328,269 @@ mod cursor_execution_tests {
             conn.free_statement(&mut stmt, FreeStmtOp::Close).unwrap();
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn statement_timeout_requires_protocol_16_and_sends_milliseconds() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut header = [0u8; 16];
+            socket.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..4], &(WireOp::Execute as u32).to_be_bytes());
+            let blr_length = u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; blr_length.div_ceil(4) * 4 + 8];
+            socket.read_exact(&mut body).unwrap();
+            let mut tail = [0u8; 12];
+            socket.read_exact(&mut tail).unwrap();
+            assert_eq!(&tail[0..4], &1_500u32.to_be_bytes());
+            let mut status = BytesMut::new();
+            status.put_u32(WireOp::Response as u32);
+            status.put_u32(0);
+            status.put_u64(0);
+            status.put_wire_bytes(&[]);
+            status.put_u32(ibase::isc_arg_end);
+            socket.write_all(&status).unwrap();
+        });
+
+        let socket = TcpStream::connect(address).unwrap();
+        let mut v13_conn = FirebirdWireConnection::test_over_socket(
+            socket.try_clone().unwrap(),
+            ProtocolVersion::V13,
+        );
+        let mut stmt = StmtHandleData {
+            handle: StmtHandle(23),
+            xsqlda: vec![],
+            blr: Bytes::new(),
+            param_count: 0,
+            prefetched: VecDeque::new(),
+            cursor_eof: false,
+            fetch_error: None,
+            has_blob: false,
+            blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
+        };
+        assert!(v13_conn.set_statement_timeout(&mut stmt, 1_500).is_err());
+
+        let mut v20_conn = FirebirdWireConnection::test_over_socket(socket, ProtocolVersion::V20);
+        v20_conn.set_statement_timeout(&mut stmt, 1_500).unwrap();
+        v20_conn
+            .execute_cursor(&mut TrHandle(7), &mut stmt, &[])
+            .unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn scrollable_cursor_requires_protocol_18_and_round_trips_fetch_scroll() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+
+            // 1. Expect op_execute with CURSOR_TYPE_SCROLLABLE (= 1)
+            let mut header = [0u8; 16];
+            socket.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..4], &(WireOp::Execute as u32).to_be_bytes());
+            let blr_length = u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; blr_length.div_ceil(4) * 4 + 8];
+            socket.read_exact(&mut body).unwrap();
+            let mut tail = [0u8; 12];
+            socket.read_exact(&mut tail).unwrap();
+            assert_eq!(&tail[4..8], &CURSOR_TYPE_SCROLLABLE.to_be_bytes());
+
+            let mut ok = BytesMut::new();
+            ok.put_u32(WireOp::Response as u32);
+            ok.put_u32(0);
+            ok.put_u64(0);
+            ok.put_wire_bytes(&[]);
+            ok.put_u32(ibase::isc_arg_end);
+            socket.write_all(&ok).unwrap();
+
+            // 2. Expect op_fetch_scroll(Last) -> return 1 row (42i64) + terminating count=0
+            let mut scroll_hdr = [0u8; 28];
+            socket.read_exact(&mut scroll_hdr).unwrap();
+            assert_eq!(
+                &scroll_hdr[..4],
+                &(WireOp::FetchScroll as u32).to_be_bytes()
+            );
+            assert_eq!(&scroll_hdr[20..24], &3u32.to_be_bytes()); // fetch_last
+            assert_eq!(&scroll_hdr[24..28], &0i32.to_be_bytes());
+
+            let mut row_reply = BytesMut::new();
+            row_reply.put_u32(WireOp::FetchResponse as u32);
+            row_reply.put_u32(0); // status OK
+            row_reply.put_u32(1); // 1 row
+            row_reply.put_slice(&[0, 0, 0, 0]); // null bitmap (1 col, non-null)
+            row_reply.put_i64(42);
+            row_reply.put_u32(WireOp::FetchResponse as u32);
+            row_reply.put_u32(0); // batch end
+            row_reply.put_u32(0);
+            socket.write_all(&row_reply).unwrap();
+
+            // 3. Expect op_fetch_scroll(Relative(-2)) -> return status 100 (BOF/EOF)
+            let mut scroll_hdr2 = [0u8; 28];
+            socket.read_exact(&mut scroll_hdr2).unwrap();
+            assert_eq!(&scroll_hdr2[20..24], &5u32.to_be_bytes()); // fetch_relative
+            assert_eq!(&scroll_hdr2[24..28], &(-2i32).to_be_bytes());
+
+            let mut eof_reply = BytesMut::new();
+            eof_reply.put_u32(WireOp::FetchResponse as u32);
+            eof_reply.put_u32(100); // BOF / EOF
+            eof_reply.put_u32(0);
+            socket.write_all(&eof_reply).unwrap();
+        });
+
+        let socket = TcpStream::connect(address).unwrap();
+        let mut stmt = StmtHandleData {
+            handle: StmtHandle(23),
+            xsqlda: vec![XSqlVar {
+                sqltype: ibase::SQL_INT64 as i16 + 1,
+                data_length: 8,
+                alias_name: "N".into(),
+                ..Default::default()
+            }],
+            blr: Bytes::new(),
+            param_count: 0,
+            prefetched: VecDeque::new(),
+            cursor_eof: false,
+            fetch_error: None,
+            has_blob: false,
+            blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
+        };
+
+        let mut v16_conn = FirebirdWireConnection::test_over_socket(
+            socket.try_clone().unwrap(),
+            ProtocolVersion::V16,
+        );
+        assert!(v16_conn
+            .execute_scrollable_cursor(&mut TrHandle(7), &mut stmt, &[])
+            .is_err());
+        assert!(v16_conn
+            .fetch_scroll(&mut TrHandle(7), &mut stmt, CursorScroll::Last)
+            .is_err());
+
+        let mut v20_conn = FirebirdWireConnection::test_over_socket(socket, ProtocolVersion::V20);
+        v20_conn
+            .execute_scrollable_cursor(&mut TrHandle(7), &mut stmt, &[])
+            .unwrap();
+        let row = v20_conn
+            .fetch_scroll(&mut TrHandle(7), &mut stmt, CursorScroll::Last)
+            .unwrap()
+            .expect("last row");
+        assert!(matches!(row[0].value, SqlType::Integer(42)));
+        let none = v20_conn
+            .fetch_scroll(&mut TrHandle(7), &mut stmt, CursorScroll::Relative(-2))
+            .unwrap();
+        assert!(none.is_none());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn batch_execution_requires_protocol_17_and_completes_full_lifecycle() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+
+            let mut ok = BytesMut::new();
+            ok.put_u32(WireOp::Response as u32);
+            ok.put_u32(0);
+            ok.put_u64(0);
+            ok.put_wire_bytes(&[]);
+            ok.put_u32(ibase::isc_arg_end);
+
+            // 1. Read op_batch_create
+            let mut hdr = [0u8; 8];
+            socket.read_exact(&mut hdr).unwrap();
+            assert_eq!(&hdr[..4], &(WireOp::BatchCreate as u32).to_be_bytes());
+            let mut len_buf = [0u8; 4];
+            socket.read_exact(&mut len_buf).unwrap();
+            let blr_len = u32::from_be_bytes(len_buf) as usize;
+            let mut skip = vec![0u8; blr_len.div_ceil(4) * 4 + 4]; // blr + msglen
+            socket.read_exact(&mut skip).unwrap();
+            socket.read_exact(&mut len_buf).unwrap();
+            let pb_len = u32::from_be_bytes(len_buf) as usize;
+            let mut pb = vec![0u8; pb_len.div_ceil(4) * 4];
+            socket.read_exact(&mut pb).unwrap();
+
+            // 2. Read op_batch_sync -> answer lazy create ok + sync ok
+            let mut sync_op = [0u8; 4];
+            socket.read_exact(&mut sync_op).unwrap();
+            assert_eq!(&sync_op, &(WireOp::BatchSync as u32).to_be_bytes());
+            socket.write_all(&ok).unwrap();
+            socket.write_all(&ok).unwrap();
+
+            // 3. Read op_batch_msg (2 rows of 1 INT64 = 2 * (4 bitmap + 8 int64) = 24 bytes)
+            let mut msg_hdr = [0u8; 12];
+            socket.read_exact(&mut msg_hdr).unwrap();
+            assert_eq!(&msg_hdr[..4], &(WireOp::BatchMsg as u32).to_be_bytes());
+            assert_eq!(&msg_hdr[8..12], &2u32.to_be_bytes());
+            let mut msg_data = [0u8; 24];
+            socket.read_exact(&mut msg_data).unwrap();
+
+            // 4. Read op_batch_exec -> answer lazy msg ok + op_batch_cs
+            let mut exec_hdr = [0u8; 12];
+            socket.read_exact(&mut exec_hdr).unwrap();
+            assert_eq!(&exec_hdr[..4], &(WireOp::BatchExec as u32).to_be_bytes());
+            socket.write_all(&ok).unwrap();
+
+            let mut cs = BytesMut::new();
+            cs.put_u32(WireOp::BatchCs as u32);
+            cs.put_u32(23);
+            cs.put_u32(2); // total_processed
+            cs.put_u32(2); // updates
+            cs.put_u32(0); // vectors
+            cs.put_u32(0); // errors
+            cs.put_i32(1);
+            cs.put_i32(1);
+            socket.write_all(&cs).unwrap();
+
+            // 5. Expect op_batch_rls
+            let mut rls = [0u8; 8];
+            socket.read_exact(&mut rls).unwrap();
+            assert_eq!(&rls[..4], &(WireOp::BatchRls as u32).to_be_bytes());
+        });
+
+        let socket = TcpStream::connect(address).unwrap();
+        let mut stmt = StmtHandleData {
+            handle: StmtHandle(23),
+            xsqlda: vec![],
+            blr: Bytes::new(),
+            param_count: 1,
+            prefetched: VecDeque::new(),
+            cursor_eof: false,
+            fetch_error: None,
+            has_blob: false,
+            blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
+        };
+        let rows = vec![vec![SqlType::Integer(10)], vec![SqlType::Integer(20)]];
+        let opts = BatchOptions {
+            record_counts: true,
+            ..Default::default()
+        };
+
+        let mut v16_conn = FirebirdWireConnection::test_over_socket(
+            socket.try_clone().unwrap(),
+            ProtocolVersion::V16,
+        );
+        assert!(v16_conn
+            .execute_batch(&mut TrHandle(7), &mut stmt, &rows, opts)
+            .is_err());
+
+        let mut v20_conn = FirebirdWireConnection::test_over_socket(socket, ProtocolVersion::V20);
+        let cs = v20_conn
+            .execute_batch(&mut TrHandle(7), &mut stmt, &rows, opts)
+            .unwrap();
+        assert_eq!(cs.total_processed, 2);
+        assert_eq!(
+            cs.states,
+            vec![BatchRecordState::Updated(1), BatchRecordState::Updated(1)]
+        );
+        assert!(cs.errors.is_empty());
+        server.join().unwrap();
     }
 }
 

@@ -10,7 +10,7 @@ use std::{convert::TryFrom, mem, sync::Arc};
 use crate::consts;
 
 /// Data to return about a statement
-pub const XSQLDA_DESCRIBE_VARS: [u8; 17] = [
+pub const XSQLDA_DESCRIBE_VARS: [u8; 18] = [
     ibase::isc_info_sql_stmt_type as u8, // Statement type: StmtType
     ibase::isc_info_sql_bind as u8,      // Select params
     ibase::isc_info_sql_describe_vars as u8, // Param count
@@ -25,6 +25,7 @@ pub const XSQLDA_DESCRIBE_VARS: [u8; 17] = [
     ibase::isc_info_sql_null_ind as u8,  // Null indicator (0 or -1)
     ibase::isc_info_sql_field as u8,     //
     ibase::isc_info_sql_relation as u8,  //
+    ibase::isc_info_sql_relation_schema as u8, // Relation schema (Firebird 6+)
     ibase::isc_info_sql_owner as u8,     //
     ibase::isc_info_sql_alias as u8,     // Column alias
     ibase::isc_info_sql_describe_end as u8, // End of column data
@@ -54,6 +55,8 @@ pub struct XSqlVar {
     pub field_name: String,
 
     pub relation_name: String,
+
+    pub relation_schema: String,
 
     pub owner_name: String,
 
@@ -92,7 +95,8 @@ impl XSqlVar {
             ibase::SQL_ARRAY => {
                 self.sqltype = ibase::SQL_ARRAY as i16 + 1;
                 self.data_length = 8;
-                self.array_origin = rsfbclient_core::ArrayOrigin::from_names(
+                self.array_origin = rsfbclient_core::ArrayOrigin::from_qualified_names(
+                    (!self.relation_schema.is_empty()).then(|| self.relation_schema.clone()),
                     self.relation_name.clone(),
                     self.field_name.clone(),
                 );
@@ -420,6 +424,26 @@ pub fn parse_select_items_with_charset(
                 }
             }
 
+            ibase::isc_info_sql_relation_schema => {
+                let len = resp.get_u16_le()? as usize;
+
+                let mut buff = vec![0; len];
+                resp.copy_to_slice(&mut buff)?;
+
+                if let Some(var) = xsqlda.get_mut(col_index) {
+                    var.relation_schema = charset.decode(buff)?;
+                } else {
+                    return err_invalid_xsqlda();
+                }
+            }
+
+            // Older servers return isc_info_error for unknown tags such as
+            // isc_info_sql_relation_schema (Firebird 6+).
+            ibase::isc_info_error => {
+                let len = resp.get_u16_le()? as usize;
+                resp.advance(len)?;
+            }
+
             ibase::isc_info_sql_owner => {
                 let len = resp.get_u16_le()? as usize;
 
@@ -541,5 +565,57 @@ mod metadata_charset_tests {
         assert_eq!(column.owner_name, "ЖЖ");
         assert_eq!(&*column.alias_name, "ЖЖ");
         assert!(parse_select_items(&mut Bytes::from(response), &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn wire_metadata_parses_relation_schema_and_ignores_info_error() {
+        let mut fb6 = vec![9, 4, 0, 1, 0, 0, 0];
+        fb6.extend([ibase::isc_info_sql_relation as u8, 2, 0, b'T', b'1']);
+        fb6.extend([
+            ibase::isc_info_sql_relation_schema as u8,
+            3,
+            0,
+            b'A',
+            b'P',
+            b'P',
+        ]);
+        fb6.extend([ibase::isc_info_sql_field as u8, 3, 0, b'A', b'R', b'R']);
+        fb6.extend([8, 1]);
+        let mut columns = Vec::new();
+        assert!(!parse_select_items_with_charset(
+            &mut Bytes::from(fb6),
+            &mut columns,
+            &rsfbclient_core::charset::UTF_8
+        )
+        .unwrap());
+        assert_eq!(columns[0].relation_schema, "APP");
+        columns[0].sqltype = ibase::SQL_ARRAY as i16 + 1;
+        columns[0].coerce(false).unwrap();
+        let origin = columns[0].array_origin.as_ref().unwrap();
+        assert_eq!(origin.schema.as_deref(), Some("APP"));
+        assert_eq!(origin.relation, "T1");
+        assert_eq!(origin.field, "ARR");
+
+        let mut fb5 = vec![9, 4, 0, 1, 0, 0, 0];
+        fb5.extend([ibase::isc_info_sql_relation as u8, 2, 0, b'T', b'1']);
+        fb5.extend([
+            ibase::isc_info_error as u8,
+            5,
+            0,
+            ibase::isc_info_sql_relation_schema as u8,
+            1,
+            0,
+            0,
+            0,
+        ]);
+        fb5.extend([8, 1]);
+        let mut columns = Vec::new();
+        assert!(!parse_select_items_with_charset(
+            &mut Bytes::from(fb5),
+            &mut columns,
+            &rsfbclient_core::charset::UTF_8
+        )
+        .unwrap());
+        assert_eq!(columns[0].relation_schema, "");
     }
 }
