@@ -144,6 +144,7 @@ pub struct RustFbClientAttachmentConfig {
     pub user: String,
     pub pass: String,
     pub role_name: Option<String>,
+    pub search_path: Option<String>,
 }
 
 /// A Connection to a firebird server
@@ -210,6 +211,8 @@ pub struct StmtHandleData {
     /// buffer and the per-column move loop.
     has_blob: bool,
     blob_fetch: BlobFetchMode,
+    /// Per-statement execution timeout in milliseconds (protocol 16+, 0 = session default).
+    timeout_ms: u32,
 }
 
 impl RustFbClient {
@@ -303,10 +306,8 @@ impl FirebirdClientDbOps for RustFbClient {
         let db_name = config.db_name.as_str();
         let user = config.user.as_str();
         let pass = config.pass.as_str();
-        let role = match &config.role_name {
-            Some(ro) => Some(ro.as_str()),
-            None => None,
-        };
+        let role = config.role_name.as_deref();
+        let search_path = config.search_path.as_deref();
 
         // Take the existing connection, or connects
         let mut conn = match self.conn.take() {
@@ -321,8 +322,15 @@ impl FirebirdClientDbOps for RustFbClient {
             )?,
         };
 
-        let attach_result =
-            conn.attach_database(db_name, user, pass, role, dialect, no_db_triggers);
+        let attach_result = conn.attach_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            role,
+            search_path,
+            dialect,
+            no_db_triggers,
+        );
 
         // Put the connection back
         self.conn.replace(conn);
@@ -377,10 +385,8 @@ impl FirebirdClientDbOps for RustFbClient {
         let db_name = config.db_name.as_str();
         let user = config.user.as_str();
         let pass = config.pass.as_str();
-        let role = match &config.role_name {
-            Some(ro) => Some(ro.as_str()),
-            None => None,
-        };
+        let role = config.role_name.as_deref();
+        let search_path = config.search_path.as_deref();
 
         // Take the existing connection, or connects
         let mut conn = match self.conn.take() {
@@ -395,7 +401,15 @@ impl FirebirdClientDbOps for RustFbClient {
             )?,
         };
 
-        let attach_result = conn.create_database(db_name, user, pass, page_size, role, dialect);
+        let attach_result = conn.create_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            page_size,
+            role,
+            search_path,
+            dialect,
+        );
 
         // Put the connection back
         self.conn.replace(conn);
@@ -545,9 +559,23 @@ impl FirebirdClientSqlOps for RustFbClient {
         confs: TransactionConfiguration,
         table: &str,
     ) -> Result<Self::TrHandle, FbError> {
+        self.begin_transaction_reserving_in_schema(db_handle, confs, None, table)
+    }
+
+    fn begin_transaction_reserving_in_schema(
+        &mut self,
+        db_handle: &mut Self::DbHandle,
+        confs: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
         let conn = self.conn.as_mut().ok_or("Firebird is not attached")?;
+        let schema = schema.map(|s| conn.charset.encode(s)).transpose()?;
         let table = conn.charset.encode(table)?;
-        conn.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
+        conn.begin_transaction_with_buffer(
+            db_handle,
+            &confs.parameter_buffer_reserving_in_schema(schema.as_deref(), &table)?,
+        )
     }
 
     fn transaction_operation(
@@ -651,6 +679,18 @@ impl FirebirdClientSqlOps for RustFbClient {
             conn.socket.flush()?;
             Ok(conn.read_response()?.data.to_vec())
         })
+    }
+
+    fn set_statement_timeout(
+        &mut self,
+        statement: &mut Self::StmtHandle,
+        timeout_ms: u32,
+    ) -> Result<(), FbError> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| FbError::from("Client is not connected"))?;
+        conn.set_statement_timeout(statement, timeout_ms)
     }
 
     fn statement_plan(
@@ -1107,7 +1147,23 @@ impl FirebirdWireConnection {
         role_name: Option<&str>,
         dialect: Dialect,
     ) -> Result<DbHandle, FbError> {
-        self.socket.write_all(&create(
+        self.create_database_with_search_path(
+            db_name, user, pass, page_size, role_name, None, dialect,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_database_with_search_path(
+        &mut self,
+        db_name: &str,
+        user: &str,
+        pass: &str,
+        page_size: Option<u32>,
+        role_name: Option<&str>,
+        search_path: Option<&str>,
+        dialect: Dialect,
+    ) -> Result<DbHandle, FbError> {
+        self.socket.write_all(&create_with_search_path(
             db_name,
             user,
             pass,
@@ -1115,6 +1171,7 @@ impl FirebirdWireConnection {
             self.charset.clone(),
             page_size,
             role_name,
+            search_path,
             dialect,
             self.auth_plugin.as_ref(),
             &self.srp_key,
@@ -1136,13 +1193,36 @@ impl FirebirdWireConnection {
         dialect: Dialect,
         no_db_triggers: bool,
     ) -> Result<DbHandle, FbError> {
-        self.socket.write_all(&attach(
+        self.attach_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            role_name,
+            None,
+            dialect,
+            no_db_triggers,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attach_database_with_search_path(
+        &mut self,
+        db_name: &str,
+        user: &str,
+        pass: &str,
+        role_name: Option<&str>,
+        search_path: Option<&str>,
+        dialect: Dialect,
+        no_db_triggers: bool,
+    ) -> Result<DbHandle, FbError> {
+        self.socket.write_all(&attach_with_search_path(
             db_name,
             user,
             pass,
             self.version,
             self.charset.clone(),
             role_name,
+            search_path,
             dialect,
             no_db_triggers,
             self.auth_plugin.as_ref(),
@@ -1484,8 +1564,26 @@ impl FirebirdWireConnection {
                 fetch_error: None,
                 has_blob,
                 blob_fetch: BlobFetchMode::Eager,
+                timeout_ms: 0,
             },
         ))
+    }
+
+    /// Configure a per-statement execution timeout in milliseconds (`p_sqldata_timeout`).
+    /// Requires wire protocol 16+ (Firebird 4+); passing `0` clears the override.
+    pub fn set_statement_timeout(
+        &mut self,
+        stmt_handle: &mut StmtHandleData,
+        timeout_ms: u32,
+    ) -> Result<(), FbError> {
+        if timeout_ms > 0 && self.version < ProtocolVersion::V16 {
+            return Err(
+                "Per-statement execution timeouts require Firebird 4+ (protocol 16 or later)"
+                    .into(),
+            );
+        }
+        stmt_handle.timeout_ms = timeout_ms;
+        Ok(())
     }
 
     /// Closes or drops a statement
@@ -1532,12 +1630,14 @@ impl FirebirdWireConnection {
         // Execute
         let params = blr::params_to_blr(self, tr_handle, params)?;
 
-        self.socket.write_all(&execute(
+        self.socket.write_all(&execute_with_options(
             tr_handle.0,
             stmt_handle.handle.0,
             &params.blr,
             &params.values,
             self.version,
+            stmt_handle.timeout_ms,
+            0,
             match stmt_handle.blob_fetch {
                 BlobFetchMode::Eager => self.inline_blob_size,
                 BlobFetchMode::Deferred => 0,
@@ -1595,13 +1695,15 @@ impl FirebirdWireConnection {
 
         let params = blr::params_to_blr(self, tr_handle, params)?;
 
-        self.socket.write_all(&execute2(
+        self.socket.write_all(&execute2_with_options(
             tr_handle.0,
             stmt_handle.handle.0,
             &params.blr,
             &params.values,
             &stmt_handle.blr,
             self.version,
+            stmt_handle.timeout_ms,
+            0,
             match stmt_handle.blob_fetch {
                 BlobFetchMode::Eager => self.inline_blob_size,
                 BlobFetchMode::Deferred => 0,
@@ -2645,16 +2747,17 @@ where
     let resp = read_response(&mut socket, buff, pending, &mut 0)?;
 
     // Enable wire encryption, with the strongest plugin the server offers
-    let (plugin, cipher) = choose_wire_cipher(&resp.data, &verifier.get_key())?;
+    let (plugin, read_cipher, write_cipher) = choose_wire_cipher(&resp.data, &verifier.get_key())?;
     socket.write_all(&crypt(plugin, "Symmetric"))?;
     socket.flush()?;
 
-    socket = FbStream::Encrypted(CryptStream::new(
+    socket = FbStream::Encrypted(CryptStream::new_directional(
         match socket {
             FbStream::Plain(s, _) => s,
             _ => unreachable!("Stream was already encrypted!"),
         },
-        cipher,
+        read_cipher,
+        write_cipher,
         buff.len(),
     ));
 
@@ -2663,19 +2766,39 @@ where
     Ok(socket)
 }
 
-/// Picks the wire crypt plugin from the server's answer to `op_cont_auth`.
+/// Derive directional keys for Firebird 6 asymmetric wire encryption
+/// (`InternalCryptKey::makeAsymmetric(false)` in `src/remote/remote.cpp`):
+/// returns `(decrypt_key, encrypt_key)` = `(SHA256("ClientDirection" || key),
+/// SHA256("ServerDirection" || key))`.
+fn asymmetric_client_keys(session_key: &[u8]) -> ([u8; 32], [u8; 32]) {
+    use sha2::{Digest, Sha256};
+
+    let derive = |salt: &[u8]| -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(salt);
+        hasher.update(session_key);
+        hasher.finalize().into()
+    };
+
+    (derive(b"ClientDirection"), derive(b"ServerDirection"))
+}
+
+/// Picks the wire crypt plugin from the server's answer to `op_cont_auth`,
+/// returning `(plugin_name, read_cipher, write_cipher)`.
 ///
 /// `keys` is a list of `[tag: u8][len: u8][value]` items: tag 1 lists the
-/// plugins the server accepts (space separated) and tag 3 carries
-/// plugin-specific data as `name\0data` (the IV of the ChaCha plugins).
+/// plugins the server accepts (space separated), tag 3 carries
+/// plugin-specific data as `name\0data` (the IV of the ChaCha plugins), and
+/// tag 4 (`TAG_ASYMMETRIC`, Firebird 6+) signals directional keys.
 /// The order follows fbclient's default `WireCryptPlugin`: ChaCha64, ChaCha,
 /// Arc4. An older server that sends no list is answered with Arc4, as before.
 fn choose_wire_cipher(
     keys: &[u8],
     session_key: &[u8],
-) -> Result<(&'static str, WireCipher), FbError> {
+) -> Result<(&'static str, WireCipher, WireCipher), FbError> {
     let mut known: Option<Vec<&[u8]>> = None;
     let mut specific: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut asymmetric = false;
 
     let mut rest = keys;
     while rest.len() >= 2 {
@@ -2692,6 +2815,7 @@ fn choose_wire_cipher(
                     specific.push((&value[..nul], &value[nul + 1..]));
                 }
             }
+            4 => asymmetric = true,
             _ => {}
         }
     }
@@ -2707,16 +2831,31 @@ fn choose_wire_cipher(
             .map(|(_, data)| *data)
     };
 
+    let asymm_keys = asymmetric.then(|| asymmetric_client_keys(session_key));
+    let (read_key, write_key): (&[u8], &[u8]) = match &asymm_keys {
+        Some((read_k, write_k)) => (read_k.as_slice(), write_k.as_slice()),
+        None => (session_key, session_key),
+    };
+
     for (name, iv_len) in [("ChaCha64", 8), ("ChaCha", 16), ("ChaCha", 12)] {
         if offered(name) {
             if let Some(iv) = iv(name).filter(|iv| iv.len() >= iv_len) {
-                let cipher = ChaCha::for_session(session_key, &iv[..iv_len])?;
-                return Ok((name, WireCipher::ChaCha(cipher)));
+                let read_cipher = ChaCha::for_session(read_key, &iv[..iv_len])?;
+                let write_cipher = ChaCha::for_session(write_key, &iv[..iv_len])?;
+                return Ok((
+                    name,
+                    WireCipher::ChaCha(read_cipher),
+                    WireCipher::ChaCha(write_cipher),
+                ));
             }
         }
     }
     if offered("Arc4") {
-        return Ok(("Arc4", WireCipher::Arc4(Arc4::new(session_key))));
+        return Ok((
+            "Arc4",
+            WireCipher::Arc4(Arc4::new(read_key)),
+            WireCipher::Arc4(Arc4::new(write_key)),
+        ));
     }
 
     Err(format!(
@@ -2757,7 +2896,7 @@ fn test_choose_wire_cipher() {
     // Starting at block one must give the second block of the same stream.
     let mut keys = item(1, b"ChaCha Arc4");
     keys.extend(item(3, b"ChaCha\0abcdefghijkl\x00\x00\x00\x01"));
-    let (_, WireCipher::ChaCha(mut cipher)) = choose_wire_cipher(&keys, key).unwrap() else {
+    let (_, WireCipher::ChaCha(mut cipher), _) = choose_wire_cipher(&keys, key).unwrap() else {
         panic!("expected ChaCha");
     };
     let mut actual = [0; 64];
@@ -2777,6 +2916,42 @@ fn test_choose_wire_cipher() {
 
     // Nothing we can speak
     assert!(choose_wire_cipher(&item(1, b"Custom"), key).is_err());
+
+    // Firebird 6 TAG_ASYMMETRIC (tag 4): read uses SHA256("ClientDirection" || key),
+    // write uses SHA256("ServerDirection" || key), producing distinct streams.
+    let iv = b"\x01\x02\x03\x04\x05\x06\x07\x08";
+    let mut asymm = item(0, b"Symmetric");
+    asymm.extend(item(1, b"ChaCha64 Arc4"));
+    asymm.extend(item(4, &1u32.to_le_bytes()));
+    let mut iv_data = b"ChaCha64\0".to_vec();
+    iv_data.extend_from_slice(iv);
+    asymm.extend(item(3, &iv_data));
+
+    let (plugin, WireCipher::ChaCha(mut read_c), WireCipher::ChaCha(mut write_c)) =
+        choose_wire_cipher(&asymm, key).unwrap()
+    else {
+        panic!("expected ChaCha64");
+    };
+    assert_eq!(plugin, "ChaCha64");
+
+    let (expected_read_key, expected_write_key) = asymmetric_client_keys(key);
+    assert_ne!(expected_read_key, expected_write_key);
+
+    let mut read_out = [0u8; 32];
+    let mut write_out = [0u8; 32];
+    read_c.process(&[0; 32], &mut read_out);
+    write_c.process(&[0; 32], &mut write_out);
+    assert_ne!(read_out, write_out);
+
+    // Server encrypts with ClientDirection (client reads) and decrypts with ServerDirection (client writes).
+    let mut server_encrypt = ChaCha::for_session(&expected_read_key, iv).unwrap();
+    let mut server_decrypt = ChaCha::for_session(&expected_write_key, iv).unwrap();
+    let mut from_server = [0u8; 32];
+    let mut to_server = [0u8; 32];
+    server_encrypt.process(&[0; 32], &mut from_server);
+    server_decrypt.process(&[0; 32], &mut to_server);
+    assert_eq!(read_out, from_server);
+    assert_eq!(write_out, to_server);
 }
 
 /// Normalizes the username to uppercase, unless it is encased by `"`
@@ -3551,6 +3726,7 @@ mod pipeline_tests {
             cursor_eof: false,
             has_blob: true,
             blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
         }
     }
 
@@ -3946,6 +4122,7 @@ mod cursor_execution_tests {
                 fetch_error: Some("previous fetch failed".into()),
                 has_blob: false,
                 blob_fetch: BlobFetchMode::Eager,
+                timeout_ms: 0,
             };
             let result = conn.execute_cursor(&mut TrHandle(7), &mut stmt, &[]);
             assert_eq!(result.is_err(), fail);
@@ -3961,6 +4138,57 @@ mod cursor_execution_tests {
             conn.free_statement(&mut stmt, FreeStmtOp::Close).unwrap();
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn statement_timeout_requires_protocol_16_and_sends_milliseconds() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut header = [0u8; 16];
+            socket.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..4], &(WireOp::Execute as u32).to_be_bytes());
+            let blr_length = u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; blr_length.div_ceil(4) * 4 + 8];
+            socket.read_exact(&mut body).unwrap();
+            let mut tail = [0u8; 12];
+            socket.read_exact(&mut tail).unwrap();
+            assert_eq!(&tail[0..4], &1_500u32.to_be_bytes());
+            let mut status = BytesMut::new();
+            status.put_u32(WireOp::Response as u32);
+            status.put_u32(0);
+            status.put_u64(0);
+            status.put_wire_bytes(&[]);
+            status.put_u32(ibase::isc_arg_end);
+            socket.write_all(&status).unwrap();
+        });
+
+        let socket = TcpStream::connect(address).unwrap();
+        let mut v13_conn = FirebirdWireConnection::test_over_socket(
+            socket.try_clone().unwrap(),
+            ProtocolVersion::V13,
+        );
+        let mut stmt = StmtHandleData {
+            handle: StmtHandle(23),
+            xsqlda: vec![],
+            blr: Bytes::new(),
+            param_count: 0,
+            prefetched: VecDeque::new(),
+            cursor_eof: false,
+            fetch_error: None,
+            has_blob: false,
+            blob_fetch: BlobFetchMode::Eager,
+            timeout_ms: 0,
+        };
+        assert!(v13_conn.set_statement_timeout(&mut stmt, 1_500).is_err());
+
+        let mut v20_conn = FirebirdWireConnection::test_over_socket(socket, ProtocolVersion::V20);
+        v20_conn.set_statement_timeout(&mut stmt, 1_500).unwrap();
+        v20_conn
+            .execute_cursor(&mut TrHandle(7), &mut stmt, &[])
+            .unwrap();
+        server.join().unwrap();
     }
 }
 

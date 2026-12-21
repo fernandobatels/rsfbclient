@@ -80,6 +80,32 @@ where
         })
     }
 
+    /// Configure a per-statement execution timeout (`p_sqldata_timeout`,
+    /// Firebird 4+ / wire protocol 16+).
+    ///
+    /// Pass `None` to clear the per-statement override so the session default
+    /// applies. Currently supported on the `pure_rust` backend; returns a clear
+    /// error on older servers or on the native `isc_*` backend.
+    pub fn set_timeout(&mut self, timeout: Option<std::time::Duration>) -> Result<(), FbError> {
+        let timeout_ms = match timeout {
+            None => 0,
+            Some(duration) => {
+                let millis = duration.as_millis();
+                if millis == 0 {
+                    return Err("Statement timeout must be at least 1 millisecond".into());
+                }
+                u32::try_from(millis)
+                    .map_err(|_| "Statement timeout exceeds the u32 millisecond wire limit")?
+            }
+        };
+        self.tr
+            .conn
+            .cli
+            .set_statement_timeout(&mut self.data.handle, timeout_ms)?;
+        self.data.timeout_ms = timeout_ms;
+        Ok(())
+    }
+
     /// Execute the current statement, returning a
     /// count of affected rows upon success
     ///
@@ -170,6 +196,7 @@ pub struct StatementData<C: FirebirdClient> {
     named_params: NamedParams,
     original_inputs: Option<Vec<ParameterDesc>>,
     adapted_sql: Option<String>,
+    timeout_ms: u32,
 }
 
 impl<C: FirebirdClient> StatementData<C>
@@ -205,6 +232,7 @@ where
             named_params,
             original_inputs: None,
             adapted_sql: None,
+            timeout_ms: 0,
         })
     }
 
@@ -250,6 +278,12 @@ where
             if kind != self.stmt_type {
                 conn.cli.free_statement(&mut next, FreeStmtOp::Drop).ok();
                 return Err("Parameter adaptation changed the statement type".into());
+            }
+            if self.timeout_ms > 0 {
+                if let Err(err) = conn.cli.set_statement_timeout(&mut next, self.timeout_ms) {
+                    conn.cli.free_statement(&mut next, FreeStmtOp::Drop).ok();
+                    return Err(err);
+                }
             }
             if let Err(error) = conn.cli.free_statement(&mut self.handle, FreeStmtOp::Drop) {
                 conn.cli.free_statement(&mut next, FreeStmtOp::Drop).ok();

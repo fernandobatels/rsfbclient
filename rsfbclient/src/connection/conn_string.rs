@@ -16,6 +16,7 @@ pub struct ConnStringSettings {
     pub lib_path: Option<String>,
     pub stmt_cache_size: Option<usize>,
     pub role_name: Option<String>,
+    pub search_path: Option<String>,
 }
 
 /// Parse the connection string.
@@ -100,6 +101,7 @@ pub fn parse(sconn: &str) -> Result<ConnStringSettings, FbError> {
     let mut charset = None;
     let mut stmt_cache_size = None;
     let mut role_name = None;
+    let mut search_path = None;
 
     for (param, val) in url.query_pairs() {
         match param.to_string().as_str() {
@@ -129,6 +131,11 @@ pub fn parse(sconn: &str) -> Result<ConnStringSettings, FbError> {
                     role_name = Some(val.to_string());
                 }
             }
+            "search_path" => {
+                if !val.is_empty() {
+                    search_path = Some(percent_decode_str(&val).decode_utf8()?.into_owned());
+                }
+            }
             _ => {}
         }
     }
@@ -144,6 +151,7 @@ pub fn parse(sconn: &str) -> Result<ConnStringSettings, FbError> {
         lib_path,
         stmt_cache_size,
         role_name,
+        search_path,
     })
 }
 
@@ -532,6 +540,20 @@ mod test {
 
         let conn = parse("firebird:///srv/db/database_name.fdb?role_name=app")?;
         assert_eq!(Some("app".to_string()), conn.role_name);
+
+        Ok(())
+    }
+
+    #[test]
+    fn search_path() -> Result<(), FbError> {
+        let conn = parse("firebird:///srv/db/database_name.fdb")?;
+        assert_eq!(None, conn.search_path);
+
+        let conn = parse("firebird:///srv/db/database_name.fdb?search_path=")?;
+        assert_eq!(None, conn.search_path);
+
+        let conn = parse("firebird:///srv/db/database_name.fdb?search_path=APP,%20PUBLIC")?;
+        assert_eq!(Some("APP, PUBLIC".to_string()), conn.search_path);
 
         Ok(())
     }

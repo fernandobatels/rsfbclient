@@ -45,6 +45,17 @@ mod item {
     pub const isc_info_sweep_interval: u8 = ibase::db_info_types_isc_info_sweep_interval as u8;
     pub const isc_info_user_names: u8 = ibase::db_info_types_isc_info_user_names as u8;
     pub const isc_info_writes: u8 = ibase::db_info_types_isc_info_writes as u8;
+    pub const fb_info_counts_scope_att: u8 = ibase::db_info_types_fb_info_counts_scope_att as u8;
+    pub const fb_info_counts_scope_db: u8 = ibase::db_info_types_fb_info_counts_scope_db as u8;
+}
+
+/// Scope for `isc_database_info` page/record/memory counters (Firebird 6+).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbInfoCounterScope {
+    /// Counters for the current attachment (`fb_info_counts_scope_att`).
+    Attachment,
+    /// Counters aggregated across the entire database (`fb_info_counts_scope_db`).
+    Database,
 }
 
 /// One raw item of a database information reply.
@@ -69,6 +80,15 @@ fn split_reply(buffer: &[u8]) -> (Vec<DbInfoItem>, usize) {
         let tag = buffer[i];
         if tag as u32 == ibase::isc_info_end || tag as u32 == ibase::isc_info_truncated {
             return (out, i + 1);
+        }
+        // Firebird 6 echoes counter-scope switchers as bare 1-byte markers without a length prefix.
+        if tag == item::fb_info_counts_scope_att || tag == item::fb_info_counts_scope_db {
+            out.push(DbInfoItem {
+                tag,
+                data: Vec::new(),
+            });
+            i += 1;
+            continue;
         }
         let Some(len) = buffer
             .get(i + 1..i + 3)
@@ -145,6 +165,46 @@ pub fn health_items() -> Vec<u8> {
     ]
 }
 
+/// Like [`health_items`], but inserts a Firebird 6+ counter-scope switcher
+/// (`fb_info_counts_scope_att` or `fb_info_counts_scope_db`) before the
+/// `reads`/`writes`/`fetches`/`marks` items.
+pub fn health_items_with_scope(scope: DbInfoCounterScope) -> Vec<u8> {
+    let scope_tag = match scope {
+        DbInfoCounterScope::Attachment => item::fb_info_counts_scope_att,
+        DbInfoCounterScope::Database => item::fb_info_counts_scope_db,
+    };
+    vec![
+        item::isc_info_page_size,
+        item::isc_info_ods_version,
+        item::isc_info_ods_minor_version,
+        item::isc_info_oldest_transaction,
+        item::isc_info_oldest_active,
+        item::isc_info_oldest_snapshot,
+        item::isc_info_next_transaction,
+        item::isc_info_active_tran_count,
+        item::isc_info_sweep_interval,
+        item::isc_info_forced_writes,
+        item::isc_info_no_reserve,
+        item::isc_info_db_read_only,
+        item::isc_info_db_sql_dialect,
+        item::isc_info_set_page_buffers,
+        item::isc_info_num_buffers,
+        item::isc_info_allocation,
+        item::isc_info_db_size_in_pages,
+        item::isc_info_attachment_id,
+        item::isc_info_creation_date,
+        scope_tag,
+        item::isc_info_reads,
+        item::isc_info_writes,
+        item::isc_info_fetches,
+        item::isc_info_marks,
+        item::isc_info_limbo,
+        item::isc_info_user_names,
+        item::isc_info_firebird_version,
+        ibase::isc_info_end as u8,
+    ]
+}
+
 /// The answer to [`health_items`], decoded. Every field is `None` when the
 /// server did not answer that item; [`DbInfo::raw`] keeps the reply as it
 /// came, for the items this struct does not decode.
@@ -173,6 +233,8 @@ pub struct DbInfo {
     pub size_in_pages: Option<i64>,
     pub attachment_id: Option<i64>,
     pub creation_date: Option<FbTimestamp>,
+    /// Counter scope confirmed by the server (Firebird 6+ only).
+    pub counter_scope: Option<DbInfoCounterScope>,
     pub reads: Option<i64>,
     pub writes: Option<i64>,
     pub fetches: Option<i64>,
@@ -219,6 +281,12 @@ impl DbInfo {
                 item::isc_info_allocation => info.allocation = Some(int_of(d)),
                 item::isc_info_db_size_in_pages => info.size_in_pages = Some(int_of(d)),
                 item::isc_info_attachment_id => info.attachment_id = Some(int_of(d)),
+                item::fb_info_counts_scope_att => {
+                    info.counter_scope = Some(DbInfoCounterScope::Attachment)
+                }
+                item::fb_info_counts_scope_db => {
+                    info.counter_scope = Some(DbInfoCounterScope::Database)
+                }
                 item::isc_info_reads => info.reads = Some(int_of(d)),
                 item::isc_info_writes => info.writes = Some(int_of(d)),
                 item::isc_info_fetches => info.fetches = Some(int_of(d)),
@@ -366,5 +434,47 @@ mod tests {
         let items = health_items();
         assert_eq!(*items.last().unwrap(), ibase::isc_info_end as u8);
         assert!(items.contains(&item::isc_info_next_transaction));
+    }
+
+    #[test]
+    fn counter_scope_markers_parse_without_length_prefix() {
+        let req = health_items_with_scope(DbInfoCounterScope::Database);
+        let scope_pos = req
+            .iter()
+            .position(|&b| b == item::fb_info_counts_scope_db)
+            .expect("database scope tag");
+        let reads_pos = req
+            .iter()
+            .position(|&b| b == item::isc_info_reads)
+            .expect("reads tag");
+        assert!(scope_pos < reads_pos);
+        assert_eq!(*req.last().unwrap(), ibase::isc_info_end as u8);
+
+        // Firebird 6 echoes fb_info_counts_scope_db as a single byte (no u16 length).
+        let mut b = Vec::new();
+        b.extend(item(item::isc_info_page_size, &8192u32.to_le_bytes()));
+        b.push(item::fb_info_counts_scope_db);
+        b.extend(item(item::isc_info_reads, &42u32.to_le_bytes()));
+        b.extend(item(item::isc_info_fetches, &99u32.to_le_bytes()));
+        b.push(ibase::isc_info_end as u8);
+
+        let info = DbInfo::parse(&b);
+        assert_eq!(info.page_size, Some(8192));
+        assert_eq!(info.counter_scope, Some(DbInfoCounterScope::Database));
+        assert_eq!(info.reads, Some(42));
+        assert_eq!(info.fetches, Some(99));
+
+        // Pre-Firebird 6 returns isc_info_error for the unknown scope tag.
+        let mut legacy = Vec::new();
+        legacy.extend(item(
+            ibase::isc_info_error as u8,
+            &[item::fb_info_counts_scope_db, 1, 0, 0, 0],
+        ));
+        legacy.extend(item(item::isc_info_reads, &7u32.to_le_bytes()));
+        legacy.push(ibase::isc_info_end as u8);
+
+        let info = DbInfo::parse(&legacy);
+        assert_eq!(info.counter_scope, None);
+        assert_eq!(info.reads, Some(7));
     }
 }
