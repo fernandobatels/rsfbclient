@@ -115,6 +115,10 @@ pub fn connect(
         uid.put_u8(wire_crypt.len() as u8);
         uid.put(wire_crypt.as_bytes());
 
+        uid.put_u8(Cnct::AsymmCrypt as u8);
+        uid.put_u8(4);
+        uid.put_slice(&1u32.to_le_bytes());
+
         // System username
         uid.put_u8(Cnct::User as u8);
         uid.put_u8(username.len() as u8);
@@ -180,6 +184,35 @@ pub fn attach(
     auth_plugin: Option<&AuthPlugin>,
     srp_key: &[u8; 32],
 ) -> Result<Bytes, FbError> {
+    attach_with_search_path(
+        db_name,
+        user,
+        pass,
+        protocol,
+        charset,
+        role_name,
+        None,
+        dialect,
+        no_db_triggers,
+        auth_plugin,
+        srp_key,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attach_with_search_path(
+    db_name: &str,
+    user: &str,
+    pass: &str,
+    protocol: ProtocolVersion,
+    charset: Charset,
+    role_name: Option<&str>,
+    search_path: Option<&str>,
+    dialect: Dialect,
+    no_db_triggers: bool,
+    auth_plugin: Option<&AuthPlugin>,
+    srp_key: &[u8; 32],
+) -> Result<Bytes, FbError> {
     let dpb = build_dpb(
         user,
         pass,
@@ -187,6 +220,7 @@ pub fn attach(
         charset,
         None,
         role_name,
+        search_path,
         dialect,
         no_db_triggers,
         auth_plugin,
@@ -218,6 +252,35 @@ pub fn create(
     auth_plugin: Option<&AuthPlugin>,
     srp_key: &[u8; 32],
 ) -> Result<Bytes, FbError> {
+    create_with_search_path(
+        db_name,
+        user,
+        pass,
+        protocol,
+        charset,
+        page_size,
+        role_name,
+        None,
+        dialect,
+        auth_plugin,
+        srp_key,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_with_search_path(
+    db_name: &str,
+    user: &str,
+    pass: &str,
+    protocol: ProtocolVersion,
+    charset: Charset,
+    page_size: Option<u32>,
+    role_name: Option<&str>,
+    search_path: Option<&str>,
+    dialect: Dialect,
+    auth_plugin: Option<&AuthPlugin>,
+    srp_key: &[u8; 32],
+) -> Result<Bytes, FbError> {
     let dpb = build_dpb(
         user,
         pass,
@@ -225,6 +288,7 @@ pub fn create(
         charset,
         page_size,
         role_name,
+        search_path,
         dialect,
         false,
         auth_plugin,
@@ -244,6 +308,7 @@ pub fn create(
 }
 
 /// Dpb builder
+#[allow(clippy::too_many_arguments)]
 fn build_dpb(
     user: &str,
     pass: &str,
@@ -251,6 +316,7 @@ fn build_dpb(
     charset: Charset,
     page_size: Option<u32>,
     role_name: Option<&str>,
+    search_path: Option<&str>,
     dialect: Dialect,
     no_db_triggers: bool,
     auth_plugin: Option<&AuthPlugin>,
@@ -281,6 +347,13 @@ fn build_dpb(
         params.push(DpbData {
             tag: ibase::isc_dpb_sql_role_name as u8,
             data: role.as_bytes().into(),
+        });
+    }
+
+    if let Some(search_path) = search_path {
+        params.push(DpbData {
+            tag: ibase::isc_dpb_search_path as u8,
+            data: search_path.as_bytes().into(),
         });
     }
 
@@ -2486,6 +2559,21 @@ mod tests {
         assert!(ProtocolVersion::V16 > ProtocolVersion::V13);
     }
 
+    #[test]
+    fn connect_advertises_asymmetric_wire_crypt_support() {
+        let pkt = connect(
+            WireOp::Attach,
+            "test.fdb",
+            "SYSDBA",
+            "user",
+            "host",
+            &[1; 32],
+            20,
+        );
+        let expected = [Cnct::AsymmCrypt as u8, 4, 1, 0, 0, 0];
+        assert!(pkt.windows(expected.len()).any(|w| w == expected));
+    }
+
     /// P_SQLST (protocol.cpp): protocol 20 (`PROTOCOL_PREPARE_FLAG`) adds a
     /// trailing `p_sqlst_flags` (`xdr_short`) to `op_prepare_statement` and
     /// `op_exec_immediate`. Earlier protocols omit it.
@@ -2872,6 +2960,7 @@ mod page_size_tests {
                 rsfbclient_core::charset::UTF_8,
                 Some(size),
                 None,
+                None,
                 Dialect::D3,
                 false,
                 None,
@@ -2883,6 +2972,51 @@ mod page_size_tests {
             assert_eq!(dpb[2], 4);
             assert_eq!(&dpb[3..7], &size.to_le_bytes());
         }
+    }
+
+    #[test]
+    fn search_path_is_encoded_in_dpb() {
+        let sp = "TENANT1, PUBLIC";
+        let dpb = build_dpb(
+            "SYSDBA",
+            "test",
+            ProtocolVersion::V20,
+            rsfbclient_core::charset::UTF_8,
+            None,
+            None,
+            Some(sp),
+            Dialect::D3,
+            false,
+            None,
+            &[0; 32],
+        )
+        .unwrap();
+        assert_eq!(dpb[0], ibase::isc_dpb_version1 as u8);
+        let mut expected = vec![ibase::isc_dpb_search_path as u8, sp.len() as u8];
+        expected.extend_from_slice(sp.as_bytes());
+        assert!(dpb.windows(expected.len()).any(|w| w == expected));
+
+        // Values longer than 255 bytes switch the DPB to version 2 with u32 lengths.
+        let long_sp = "S".repeat(300);
+        let dpb2 = build_dpb(
+            "SYSDBA",
+            "test",
+            ProtocolVersion::V20,
+            rsfbclient_core::charset::UTF_8,
+            None,
+            None,
+            Some(&long_sp),
+            Dialect::D3,
+            false,
+            None,
+            &[0; 32],
+        )
+        .unwrap();
+        assert_eq!(dpb2[0], ibase::isc_dpb_version2 as u8);
+        let mut expected2 = vec![ibase::isc_dpb_search_path as u8];
+        expected2.extend_from_slice(&(long_sp.len() as u32).to_le_bytes());
+        expected2.extend_from_slice(long_sp.as_bytes());
+        assert!(dpb2.windows(expected2.len()).any(|w| w == expected2));
     }
 }
 

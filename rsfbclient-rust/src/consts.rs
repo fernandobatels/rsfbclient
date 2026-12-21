@@ -216,6 +216,8 @@ pub enum Cnct {
     PluginList = 10,
     /// Client encyption level (DISABLED / ENABLED / REQUIRED)
     ClientCrypt = 11,
+    /// Firebird 6+: advertises support for directional wire encryption keys.
+    AsymmCrypt = 12,
 }
 
 /// Connection type of a `WireOp::ConnectRequest`: an auxiliary port used to

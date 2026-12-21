@@ -108,8 +108,16 @@ pub struct SvcBackupOptions {
     pub include_data: Option<String>,
     /// Firebird regular expression excluding table data from the backup.
     pub skip_data: Option<String>,
+    /// Firebird regular expression selecting schemas whose table data is backed up.
+    /// Requires Firebird 6 or later.
+    pub include_schema_data: Option<String>,
+    /// Firebird regular expression excluding schemas' table data from the backup.
+    /// Requires Firebird 6 or later.
+    pub skip_schema_data: Option<String>,
     /// Number of workers to use. Requires Firebird 5 or later.
     pub parallel_workers: Option<u32>,
+    /// Use fast-path backup (`isc_spb_bkp_fast_path`). Requires Firebird 6 or later.
+    pub fast_path: bool,
 }
 
 /// Options for [ServiceManager::restore] /
@@ -128,6 +136,12 @@ pub struct SvcRestoreOptions {
     pub include_data: Option<String>,
     /// Firebird regular expression excluding table data from the restore.
     pub skip_data: Option<String>,
+    /// Firebird regular expression selecting schemas whose table data is restored.
+    /// Requires Firebird 6 or later.
+    pub include_schema_data: Option<String>,
+    /// Firebird regular expression excluding schemas' table data from the restore.
+    /// Requires Firebird 6 or later.
+    pub skip_schema_data: Option<String>,
     /// Number of workers to use. Requires Firebird 5 or later.
     pub parallel_workers: Option<u32>,
     /// Restore every index inactive (`gbak -i`): a salvage restore whose
@@ -138,6 +152,14 @@ pub struct SvcRestoreOptions {
     /// Commit after each table (`gbak -o`), so one table that cannot be
     /// restored does not lose the others.
     pub one_at_a_time: bool,
+    /// Use fast-path restore (`isc_spb_res_fast_path`). Requires Firebird 6 or later.
+    pub fast_path: bool,
+    /// Server path to a tablespace mapping file (`gbak -ts_mapping`, Firebird 6+).
+    pub tablespace_mapping_file: Option<String>,
+    /// Explicit tablespace path mappings (`isc_spb_res_ts_path`, Firebird 6+).
+    pub tablespace_paths: Vec<String>,
+    /// Restore tablespaces to their original paths (`isc_spb_res_ts_org_paths`, Firebird 6+).
+    pub tablespace_original_paths: bool,
 }
 
 /// Builder for a [ServiceManager] attachment.
@@ -674,6 +696,9 @@ pub fn backup_request(
     if options.no_garbage_collect {
         flags |= ibase::isc_spb_bkp_no_garbage_collect;
     }
+    if options.fast_path {
+        flags |= ibase::isc_spb_bkp_fast_path;
+    }
 
     let mut req = vec![ibase::isc_action_svc_backup as u8];
     push_string_arg(&mut req, ibase::isc_spb_dbname as u8, db_name)?;
@@ -683,6 +708,8 @@ pub fn backup_request(
         &mut req,
         options.include_data.as_deref(),
         options.skip_data.as_deref(),
+        options.include_schema_data.as_deref(),
+        options.skip_schema_data.as_deref(),
         options.parallel_workers,
     )?;
     req.push(ibase::isc_spb_verbose as u8);
@@ -710,6 +737,12 @@ pub fn restore_request(
     if options.one_at_a_time {
         flags |= ibase::isc_spb_res_one_at_a_time;
     }
+    if options.fast_path {
+        flags |= ibase::isc_spb_res_fast_path;
+    }
+    if options.tablespace_original_paths {
+        flags |= ibase::isc_spb_res_ts_org_paths;
+    }
 
     let mut req = vec![ibase::isc_action_svc_restore as u8];
     push_string_arg(&mut req, ibase::isc_spb_bkp_file as u8, backup_file)?;
@@ -722,8 +755,22 @@ pub fn restore_request(
         &mut req,
         options.include_data.as_deref(),
         options.skip_data.as_deref(),
+        options.include_schema_data.as_deref(),
+        options.skip_schema_data.as_deref(),
         options.parallel_workers,
     )?;
+    if let Some(mapping) = options
+        .tablespace_mapping_file
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        push_string_arg(&mut req, ibase::isc_spb_res_ts_mapping_file as u8, mapping)?;
+    }
+    for ts_path in &options.tablespace_paths {
+        if !ts_path.is_empty() {
+            push_string_arg(&mut req, ibase::isc_spb_res_ts_path as u8, ts_path)?;
+        }
+    }
     req.push(ibase::isc_spb_verbose as u8);
     Ok(req)
 }
@@ -749,16 +796,20 @@ fn push_u32_arg(req: &mut Vec<u8>, tag: u8, value: u32) {
     req.extend_from_slice(&value.to_le_bytes());
 }
 
-/// Backup and restore share these three service parameter tags.
+/// Backup and restore share these data-filtering and worker tags.
 fn push_data_options(
     req: &mut Vec<u8>,
     include_data: Option<&str>,
     skip_data: Option<&str>,
+    include_schema_data: Option<&str>,
+    skip_schema_data: Option<&str>,
     parallel_workers: Option<u32>,
 ) -> Result<(), FbError> {
     for (tag, pattern) in [
         (ibase::isc_spb_bkp_include_data, include_data),
         (ibase::isc_spb_bkp_skip_data, skip_data),
+        (ibase::isc_spb_bkp_include_schema_data, include_schema_data),
+        (ibase::isc_spb_bkp_skip_schema_data, skip_schema_data),
     ] {
         if let Some(pattern) = pattern.filter(|pattern| !pattern.is_empty()) {
             push_string_arg(req, tag as u8, pattern)?;
@@ -843,5 +894,68 @@ mod restore_request_tests {
                 | ibase::isc_spb_res_no_shadow
                 | ibase::isc_spb_res_one_at_a_time
         );
+    }
+
+    #[test]
+    fn fb6_schema_tablespace_and_fast_path_options_encode() {
+        let bkp = backup_request(
+            "/d/a.fdb",
+            "/d/a.fbk",
+            &SvcBackupOptions {
+                include_schema_data: Some("APP".into()),
+                skip_schema_data: Some("AUDIT".into()),
+                fast_path: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(options_of(&bkp), ibase::isc_spb_bkp_fast_path);
+        assert!(bkp.windows(6).any(|w| w
+            == [
+                ibase::isc_spb_bkp_include_schema_data as u8,
+                3,
+                0,
+                b'A',
+                b'P',
+                b'P'
+            ]));
+        assert!(bkp.windows(8).any(|w| {
+            w == [
+                ibase::isc_spb_bkp_skip_schema_data as u8,
+                5,
+                0,
+                b'A',
+                b'U',
+                b'D',
+                b'I',
+                b'T',
+            ]
+        }));
+
+        let res = restore_request(
+            "/d/a.fbk",
+            "/d/b.fdb",
+            &SvcRestoreOptions {
+                include_schema_data: Some("APP".into()),
+                fast_path: true,
+                tablespace_mapping_file: Some("/d/ts.map".into()),
+                tablespace_paths: vec!["TS1=/d/ts1.fdb".into()],
+                tablespace_original_paths: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            options_of(&res),
+            ibase::isc_spb_res_create
+                | ibase::isc_spb_res_fast_path
+                | ibase::isc_spb_res_ts_org_paths
+        );
+        let mut ts_map = vec![ibase::isc_spb_res_ts_mapping_file as u8, 9, 0];
+        ts_map.extend_from_slice(b"/d/ts.map");
+        assert!(res.windows(ts_map.len()).any(|w| w == ts_map));
+        let mut ts_path = vec![ibase::isc_spb_res_ts_path as u8, 14, 0];
+        ts_path.extend_from_slice(b"TS1=/d/ts1.fdb");
+        assert!(res.windows(ts_path.len()).any(|w| w == ts_path));
     }
 }

@@ -597,8 +597,14 @@ pub struct SvcStatsOptions {
     pub encryption: bool,
     /// Hide creation date and GUID.
     pub no_creation: bool,
+    /// `-ts` without names (Firebird 6+): report all user-defined tablespaces.
+    pub user_tablespaces: bool,
     /// `-t NAME …`: restrict to these tables (exact, case-sensitive names).
     pub tables: Vec<String>,
+    /// `-sch NAME …` (Firebird 6+): restrict to these schemas.
+    pub schemas: Vec<String>,
+    /// `-ts NAME …` (Firebird 6+): restrict to these tablespaces.
+    pub tablespaces: Vec<String>,
     /// 2.5 does not know `isc_spb_sts_table` as a string tag: the names
     /// travel in `isc_spb_command_line` instead.
     pub tables_on_command_line: bool,
@@ -628,6 +634,9 @@ pub fn db_stats_request(db_name: &str, options: &SvcStatsOptions) -> Vec<u8> {
     if options.no_creation {
         flags |= ibase::isc_spb_sts_nocreation;
     }
+    if options.user_tablespaces {
+        flags |= ibase::isc_spb_sts_user_tablespaces;
+    }
     let mut req = vec![ibase::isc_action_svc_db_stats as u8];
     push_string_arg(&mut req, ibase::isc_spb_dbname as u8, db_name);
     push_u32_arg(&mut req, ibase::isc_spb_options as u8, flags);
@@ -646,6 +655,12 @@ pub fn db_stats_request(db_name: &str, options: &SvcStatsOptions) -> Vec<u8> {
             }
         }
     }
+    for schema in &options.schemas {
+        push_string_arg(&mut req, ibase::isc_spb_sts_schema as u8, schema);
+    }
+    for tablespace in &options.tablespaces {
+        push_string_arg(&mut req, ibase::isc_spb_sts_tablespace as u8, tablespace);
+    }
     req
 }
 
@@ -660,6 +675,10 @@ pub struct SvcValidateOptions {
     pub tables_exclude: Option<String>,
     pub indices_include: Option<String>,
     pub indices_exclude: Option<String>,
+    /// Firebird 6+: regular expression of schemas to include (`isc_spb_val_sch_incl`).
+    pub schemas_include: Option<String>,
+    /// Firebird 6+: regular expression of schemas to exclude (`isc_spb_val_sch_excl`).
+    pub schemas_exclude: Option<String>,
     /// Seconds to wait for a table lock; 0 = don't wait. Server default 10.
     pub lock_timeout: Option<u32>,
 }
@@ -679,6 +698,12 @@ pub fn validate_request(db_name: &str, options: &SvcValidateOptions) -> Vec<u8> 
     }
     if let Some(p) = &options.indices_exclude {
         push_string_arg(&mut req, ibase::isc_spb_val_idx_excl as u8, p);
+    }
+    if let Some(p) = &options.schemas_include {
+        push_string_arg(&mut req, ibase::isc_spb_val_sch_incl as u8, p);
+    }
+    if let Some(p) = &options.schemas_exclude {
+        push_string_arg(&mut req, ibase::isc_spb_val_sch_excl as u8, p);
     }
     if let Some(t) = options.lock_timeout {
         push_u32_arg(&mut req, ibase::isc_spb_val_lock_timeout as u8, t);
@@ -1256,6 +1281,35 @@ mod tests {
         want.extend_from_slice(&[5, 0, 0, 0, 0]);
         assert_eq!(req, want);
         assert_eq!(fb_log_request(), vec![12u8]);
+
+        let fb6_stats = db_stats_request(
+            "DB",
+            &SvcStatsOptions {
+                user_tablespaces: true,
+                schemas: vec!["APP".into()],
+                tablespaces: vec!["FAST_TS".into()],
+                ..Default::default()
+            },
+        );
+        let mut want_stats = vec![
+            11u8, 106, 2, 0, b'D', b'B', 108, 0, 2, 0, 0, 65, 3, 0, b'A', b'P', b'P', 66, 7, 0,
+        ];
+        want_stats.extend_from_slice(b"FAST_TS");
+        assert_eq!(fb6_stats, want_stats);
+
+        let fb6_val = validate_request(
+            "DB",
+            &SvcValidateOptions {
+                schemas_include: Some("APP%".into()),
+                schemas_exclude: Some("TMP%".into()),
+                ..Default::default()
+            },
+        );
+        let mut want_val = vec![30u8, 106, 2, 0, b'D', b'B', 6, 4, 0];
+        want_val.extend_from_slice(b"APP%");
+        want_val.extend_from_slice(&[7, 4, 0]);
+        want_val.extend_from_slice(b"TMP%");
+        assert_eq!(fb6_val, want_val);
     }
 
     #[test]

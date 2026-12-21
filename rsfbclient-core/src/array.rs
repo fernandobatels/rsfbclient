@@ -18,16 +18,31 @@ impl ArrayId {
 /// Exact catalog identity reported by the prepared statement.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArrayOrigin {
+    /// Schema of the relation when reported by Firebird 6+.
+    pub schema: Option<String>,
     pub relation: String,
     pub field: String,
 }
 
 impl ArrayOrigin {
     pub fn from_names(relation: String, field: String) -> Option<std::sync::Arc<Self>> {
+        Self::from_qualified_names(None, relation, field)
+    }
+
+    pub fn from_qualified_names(
+        schema: Option<String>,
+        relation: String,
+        field: String,
+    ) -> Option<std::sync::Arc<Self>> {
         if relation.is_empty() || field.is_empty() {
             return None;
         }
-        Some(std::sync::Arc::new(Self { relation, field }))
+        let schema = schema.filter(|s| !s.is_empty());
+        Some(std::sync::Arc::new(Self {
+            schema,
+            relation,
+            field,
+        }))
     }
 }
 
@@ -65,6 +80,16 @@ impl IntegerArraySlice {
         field: &[u8],
         bounds: &[(i32, i32)],
     ) -> Result<Self, crate::FbError> {
+        Self::new_in_schema(None, relation, field, bounds)
+    }
+
+    /// Build a slice SDL, optionally qualified with a Firebird 6+ schema (`isc_sdl_schema`).
+    pub fn new_in_schema(
+        schema: Option<&[u8]>,
+        relation: &[u8],
+        field: &[u8],
+        bounds: &[(i32, i32)],
+    ) -> Result<Self, crate::FbError> {
         use crate::ibase::*;
         let count = Self::element_count(bounds)?;
         let mut sdl = vec![
@@ -74,6 +99,15 @@ impl IntegerArraySlice {
             8, /* BLR LONG */
             0,
         ];
+        if let Some(schema) = schema {
+            let length = u8::try_from(schema.len())
+                .map_err(|_| "ARRAY schema identifier exceeds 255 encoded bytes")?;
+            if schema.is_empty() || schema.contains(&0) {
+                return Err("Invalid ARRAY schema identifier".into());
+            }
+            sdl.extend([isc_sdl_schema as u8, length]);
+            sdl.extend_from_slice(schema);
+        }
         for (tag, name) in [(isc_sdl_relation, relation), (isc_sdl_field, field)] {
             let length = u8::try_from(name.len())
                 .map_err(|_| "ARRAY identifier exceeds 255 encoded bytes")?;
@@ -174,10 +208,21 @@ impl ArraySlice {
         bounds: &[(i32, i32)],
         element: ArrayElement,
     ) -> Result<Self, crate::FbError> {
+        Self::new_in_schema(None, relation, field, bounds, element)
+    }
+
+    /// Build a typed slice SDL, optionally qualified with a Firebird 6+ schema (`isc_sdl_schema`).
+    pub fn new_in_schema(
+        schema: Option<&[u8]>,
+        relation: &[u8],
+        field: &[u8],
+        bounds: &[(i32, i32)],
+        element: ArrayElement,
+    ) -> Result<Self, crate::FbError> {
         if cfg!(target_endian = "big") {
             return Err("Typed ARRAY buffers require a little-endian client".into());
         }
-        let integer = IntegerArraySlice::new(relation, field, bounds)?;
+        let integer = IntegerArraySlice::new_in_schema(schema, relation, field, bounds)?;
         let stride = element.stride()?;
         integer
             .count
@@ -224,5 +269,49 @@ impl ArraySlice {
             return Err("An ARRAY Boolean element must be zero or one".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ibase;
+
+    #[test]
+    fn sdl_encodes_optional_schema_and_validates() {
+        let plain = IntegerArraySlice::new(b"T1", b"ARR", &[(1, 3)]).unwrap();
+        let qualified =
+            IntegerArraySlice::new_in_schema(Some(b"APP"), b"T1", b"ARR", &[(1, 3)]).unwrap();
+
+        let mut expected_prefix = vec![
+            ibase::isc_sdl_version1 as u8,
+            ibase::isc_sdl_struct as u8,
+            1,
+            8,
+            0,
+            ibase::isc_sdl_schema as u8,
+            3,
+        ];
+        expected_prefix.extend_from_slice(b"APP");
+        expected_prefix.extend_from_slice(&plain.sdl()[5..]);
+        assert_eq!(qualified.sdl(), expected_prefix.as_slice());
+
+        let typed = ArraySlice::new_in_schema(
+            Some(b"APP"),
+            b"T1",
+            b"ARR",
+            &[(1, 2)],
+            ArrayElement {
+                blr: 8,
+                scale: 0,
+                length: 4,
+                charset: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(typed.sdl()[5], ibase::isc_sdl_schema as u8);
+
+        assert!(IntegerArraySlice::new_in_schema(Some(b""), b"T1", b"ARR", &[(1, 2)]).is_err());
+        assert!(IntegerArraySlice::new_in_schema(Some(b"A\0B"), b"T1", b"ARR", &[(1, 2)]).is_err());
     }
 }
