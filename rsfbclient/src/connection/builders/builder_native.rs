@@ -239,6 +239,13 @@ where
         self
     }
 
+    /// Initial schema search path (`isc_dpb_search_path`, Firebird 6+).
+    /// Follows Firebird SQL identifier list syntax, e.g. `"APP, PUBLIC"`.
+    pub fn search_path<S: Into<String>>(&mut self, path: S) -> &mut Self {
+        self.conn_conf.attachment_conf.search_path = Some(path.into());
+        self
+    }
+
     /// Default transaction configuration
     pub fn transaction(&mut self, conf: TransactionConfiguration) -> &mut Self {
         self.conn_conf.transaction_conf = conf;
@@ -478,6 +485,10 @@ impl<A> NativeConnectionBuilder<LinkageNotConfigured, A> {
 
         if let Some(role_name) = settings.role_name {
             cb.role(role_name);
+        }
+
+        if let Some(search_path) = settings.search_path {
+            cb.search_path(search_path);
         }
 
         Ok(cb.safe_transmute())

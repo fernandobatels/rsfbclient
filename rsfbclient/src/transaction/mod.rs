@@ -363,10 +363,22 @@ where
         confs: TransactionConfiguration,
         reserved_table: Option<&str>,
     ) -> Result<Self, FbError> {
+        Self::new_reserving(conn, confs, None, reserved_table)
+    }
+
+    pub(crate) fn new_reserving(
+        conn: &mut Connection<C>,
+        confs: TransactionConfiguration,
+        reserved_schema: Option<&str>,
+        reserved_table: Option<&str>,
+    ) -> Result<Self, FbError> {
         let handle = match reserved_table {
-            Some(table) => conn
-                .cli
-                .begin_transaction_reserving(&mut conn.handle, confs, table),
+            Some(table) => conn.cli.begin_transaction_reserving_in_schema(
+                &mut conn.handle,
+                confs,
+                reserved_schema,
+                table,
+            ),
             None => conn.cli.begin_transaction(&mut conn.handle, confs),
         }?;
 

@@ -244,6 +244,28 @@ impl<C: FirebirdClient> Connection<C> {
         Ok(rsfbclient_core::dbinfo::DbInfo::parse(&buffer))
     }
 
+    /// Read database health information with an explicit counter scope
+    /// (`fb_info_counts_scope_att` or `fb_info_counts_scope_db`, Firebird 6+).
+    ///
+    /// Fails with a clear error if the server does not confirm the requested
+    /// scope (for example, Firebird versions prior to 6.0).
+    pub fn database_info_with_scope(
+        &mut self,
+        scope: rsfbclient_core::dbinfo::DbInfoCounterScope,
+    ) -> Result<rsfbclient_core::dbinfo::DbInfo, FbError> {
+        let mut buffer = vec![0; i16::MAX as usize];
+        self.cli.database_info(
+            &mut self.handle,
+            &rsfbclient_core::dbinfo::health_items_with_scope(scope),
+            &mut buffer,
+        )?;
+        let info = rsfbclient_core::dbinfo::DbInfo::parse(&buffer);
+        if info.counter_scope != Some(scope) {
+            return Err("Database info counter scopes require Firebird 6 or later".into());
+        }
+        Ok(info)
+    }
+
     /// Drop the current database
     pub fn drop_database(mut self) -> Result<(), FbError> {
         if let Some(cancel) = self.statement_cancel.take() {
@@ -514,13 +536,31 @@ impl<C: FirebirdClient> Connection<C> {
         configuration: TransactionConfiguration,
         table: &str,
     ) -> Result<(), FbError> {
+        self.begin_transaction_reserving_in_schema(configuration, None, table)
+    }
+
+    /// Start an explicit transaction that reserves a table for protected write,
+    /// optionally qualified with a Firebird 6+ schema (`isc_tpb_lock_table_schema`).
+    /// Supply catalog names, preserving their case and omitting SQL quotes.
+    /// Commit or roll back any active explicit transaction before calling this.
+    pub fn begin_transaction_reserving_in_schema(
+        &mut self,
+        configuration: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<(), FbError> {
         if self.in_transaction {
             return Err(
                 "Commit or roll back the active transaction before reserving a table".into(),
             );
         }
         self.rollback()?;
-        self.def_tr = Some(TransactionData::new(self, configuration, Some(table))?);
+        self.def_tr = Some(TransactionData::new_reserving(
+            self,
+            configuration,
+            schema,
+            Some(table),
+        )?);
         self.in_transaction = true;
         Ok(())
     }

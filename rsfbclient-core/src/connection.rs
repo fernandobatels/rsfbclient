@@ -110,6 +110,21 @@ pub trait FirebirdClientSqlOps {
         Err("This client does not support table reservation".into())
     }
 
+    /// Start a transaction reserving a table for protected write, optionally
+    /// qualified with a Firebird 6+ schema (`isc_tpb_lock_table_schema`).
+    fn begin_transaction_reserving_in_schema(
+        &mut self,
+        database: &mut Self::DbHandle,
+        configuration: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
+        if schema.is_some() {
+            return Err("This client does not support schema-qualified table reservation".into());
+        }
+        self.begin_transaction_reserving(database, configuration, table)
+    }
+
     /// Commit / Rollback a transaction
     fn transaction_operation(
         &mut self,
