@@ -144,6 +144,7 @@ pub struct RustFbClientAttachmentConfig {
     pub user: String,
     pub pass: String,
     pub role_name: Option<String>,
+    pub search_path: Option<String>,
 }
 
 /// A Connection to a firebird server
@@ -303,10 +304,8 @@ impl FirebirdClientDbOps for RustFbClient {
         let db_name = config.db_name.as_str();
         let user = config.user.as_str();
         let pass = config.pass.as_str();
-        let role = match &config.role_name {
-            Some(ro) => Some(ro.as_str()),
-            None => None,
-        };
+        let role = config.role_name.as_deref();
+        let search_path = config.search_path.as_deref();
 
         // Take the existing connection, or connects
         let mut conn = match self.conn.take() {
@@ -321,8 +320,15 @@ impl FirebirdClientDbOps for RustFbClient {
             )?,
         };
 
-        let attach_result =
-            conn.attach_database(db_name, user, pass, role, dialect, no_db_triggers);
+        let attach_result = conn.attach_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            role,
+            search_path,
+            dialect,
+            no_db_triggers,
+        );
 
         // Put the connection back
         self.conn.replace(conn);
@@ -377,10 +383,8 @@ impl FirebirdClientDbOps for RustFbClient {
         let db_name = config.db_name.as_str();
         let user = config.user.as_str();
         let pass = config.pass.as_str();
-        let role = match &config.role_name {
-            Some(ro) => Some(ro.as_str()),
-            None => None,
-        };
+        let role = config.role_name.as_deref();
+        let search_path = config.search_path.as_deref();
 
         // Take the existing connection, or connects
         let mut conn = match self.conn.take() {
@@ -395,7 +399,15 @@ impl FirebirdClientDbOps for RustFbClient {
             )?,
         };
 
-        let attach_result = conn.create_database(db_name, user, pass, page_size, role, dialect);
+        let attach_result = conn.create_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            page_size,
+            role,
+            search_path,
+            dialect,
+        );
 
         // Put the connection back
         self.conn.replace(conn);
@@ -545,9 +557,23 @@ impl FirebirdClientSqlOps for RustFbClient {
         confs: TransactionConfiguration,
         table: &str,
     ) -> Result<Self::TrHandle, FbError> {
+        self.begin_transaction_reserving_in_schema(db_handle, confs, None, table)
+    }
+
+    fn begin_transaction_reserving_in_schema(
+        &mut self,
+        db_handle: &mut Self::DbHandle,
+        confs: TransactionConfiguration,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Self::TrHandle, FbError> {
         let conn = self.conn.as_mut().ok_or("Firebird is not attached")?;
+        let schema = schema.map(|s| conn.charset.encode(s)).transpose()?;
         let table = conn.charset.encode(table)?;
-        conn.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
+        conn.begin_transaction_with_buffer(
+            db_handle,
+            &confs.parameter_buffer_reserving_in_schema(schema.as_deref(), &table)?,
+        )
     }
 
     fn transaction_operation(
@@ -1107,7 +1133,23 @@ impl FirebirdWireConnection {
         role_name: Option<&str>,
         dialect: Dialect,
     ) -> Result<DbHandle, FbError> {
-        self.socket.write_all(&create(
+        self.create_database_with_search_path(
+            db_name, user, pass, page_size, role_name, None, dialect,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_database_with_search_path(
+        &mut self,
+        db_name: &str,
+        user: &str,
+        pass: &str,
+        page_size: Option<u32>,
+        role_name: Option<&str>,
+        search_path: Option<&str>,
+        dialect: Dialect,
+    ) -> Result<DbHandle, FbError> {
+        self.socket.write_all(&create_with_search_path(
             db_name,
             user,
             pass,
@@ -1115,6 +1157,7 @@ impl FirebirdWireConnection {
             self.charset.clone(),
             page_size,
             role_name,
+            search_path,
             dialect,
             self.auth_plugin.as_ref(),
             &self.srp_key,
@@ -1136,13 +1179,36 @@ impl FirebirdWireConnection {
         dialect: Dialect,
         no_db_triggers: bool,
     ) -> Result<DbHandle, FbError> {
-        self.socket.write_all(&attach(
+        self.attach_database_with_search_path(
+            db_name,
+            user,
+            pass,
+            role_name,
+            None,
+            dialect,
+            no_db_triggers,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attach_database_with_search_path(
+        &mut self,
+        db_name: &str,
+        user: &str,
+        pass: &str,
+        role_name: Option<&str>,
+        search_path: Option<&str>,
+        dialect: Dialect,
+        no_db_triggers: bool,
+    ) -> Result<DbHandle, FbError> {
+        self.socket.write_all(&attach_with_search_path(
             db_name,
             user,
             pass,
             self.version,
             self.charset.clone(),
             role_name,
+            search_path,
             dialect,
             no_db_triggers,
             self.auth_plugin.as_ref(),
