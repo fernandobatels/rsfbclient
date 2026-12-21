@@ -1,14 +1,16 @@
 # Assigns the author of a pull request as its assignee when the PR is opened.
+#
+# pull_request_target runs in the base repository context, so the token can
+# write even for PRs coming from forks. This job never checks out the PR code
+# and never runs it; it only calls the API with the author's login.
 
 name: Assign PR Author
 on:
-  pull_request:
+  pull_request_target:
     types: [opened]
 
 jobs:
   assign:
-    # Forked PRs get a read-only token, so they cannot be assigned from here
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
