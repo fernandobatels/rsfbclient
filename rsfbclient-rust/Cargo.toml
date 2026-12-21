@@ -15,12 +15,11 @@ digest = "0.10.3"
 generic-array = "0.14.4"
 hex = "0.4.3"
 lazy_static = "1.4.0"
-chrono = { version = "0.4", default-features = false }
 num-bigint = "0.4.0"
 num_enum = "0.5.7"
 pwhash = "1.0.0"
 rand = "0.8.3"
-rsfbclient-core = { version = "0.30.0", path = "../rsfbclient-core" }
+rsfbclient-core = { version = "0.30.0", path = "../rsfbclient-core", default-features = false }
 sha-1 = "0.10.0"
 sha2 = "0.10.2"
 socket2 = { version = "0.6", features = ["all"] }

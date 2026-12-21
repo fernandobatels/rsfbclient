@@ -11,9 +11,8 @@ license = "MIT"
 readme = "../README.md"
 
 [dependencies]
-chrono = { version = "0.4.19", features = ["clock", "std"], default-features = false }
 lru-cache = "0.1.2"
-rsfbclient-core = { version = "0.30.0", path = "../rsfbclient-core" }
+rsfbclient-core = { version = "0.30.0", path = "../rsfbclient-core", default-features = false }
 rsfbclient-native = { version = "0.30.0", path = "../rsfbclient-native", optional = true }
 rsfbclient-rust = { version = "0.30.0", path = "../rsfbclient-rust", optional = true }
 rsfbclient-derive = { version = "0.30.0", path = "../rsfbclient-derive" }
@@ -21,16 +20,22 @@ url = "2.2.1"
 percent-encoding = "2.1.0"
 
 [dev-dependencies]
+chrono = { version = "0.4.23", features = ["clock", "std"], default-features = false }
+jiff = { version = "1", default-features = false, features = ["std"] }
 rand = "0.8.3"
 r2d2 = "0.8.9"
 
 [features]
-default = ["linking"]
+default = ["linking", "chrono"]
 dynamic_loading = ["rsfbclient-native/dynamic_loading", "native_client"]
 linking = ["rsfbclient-native/linking", "native_client"]
 embedded_tests = []
 pure_rust = ["rsfbclient-rust"]
 native_client = []
+# DATE/TIME/TIMESTAMP conversions for chrono::{NaiveDate, NaiveTime, NaiveDateTime}
+chrono = ["rsfbclient-core/chrono"]
+# DATE/TIME/TIMESTAMP conversions for jiff::civil::{Date, Time, DateTime}
+jiff = ["rsfbclient-core/jiff"]
 
 [package.metadata.docs.rs]
 all-features = true

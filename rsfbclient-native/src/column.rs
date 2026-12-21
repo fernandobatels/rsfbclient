@@ -321,7 +321,7 @@ impl ColumnBuffer {
 
             Float(f) => SqlType::Floating(**f),
 
-            Timestamp(ts) => SqlType::Timestamp(rsfbclient_core::date_time::decode_timestamp(**ts)),
+            Timestamp(ts) => SqlType::Timestamp((**ts).into()),
             ZonedTime(ts) => SqlType::ZonedTime(**ts),
             ZonedTimestamp(ts) => SqlType::ZonedTimestamp(**ts),
 

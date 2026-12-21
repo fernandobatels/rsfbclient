@@ -9,8 +9,7 @@
 //! a transaction id no longer fits in 32 bits), so every number is decoded
 //! by length.
 
-use crate::ibase;
-use chrono::NaiveDateTime;
+use crate::{ibase, FbTimestamp};
 
 /// The database information item tags as bytes, named as in `ibase.h` (the
 /// bindings carry them as `db_info_types_*`).
@@ -173,7 +172,7 @@ pub struct DbInfo {
     pub allocation: Option<i64>,
     pub size_in_pages: Option<i64>,
     pub attachment_id: Option<i64>,
-    pub creation_date: Option<NaiveDateTime>,
+    pub creation_date: Option<FbTimestamp>,
     pub reads: Option<i64>,
     pub writes: Option<i64>,
     pub fetches: Option<i64>,
@@ -229,11 +228,7 @@ impl DbInfo {
                     if d.len() >= 8 {
                         let date = i32::from_le_bytes([d[0], d[1], d[2], d[3]]);
                         let time = u32::from_le_bytes([d[4], d[5], d[6], d[7]]);
-                        info.creation_date =
-                            Some(crate::date_time::decode_timestamp(ibase::ISC_TIMESTAMP {
-                                timestamp_date: date,
-                                timestamp_time: time,
-                            }));
+                        info.creation_date = Some(FbTimestamp::new(date, time));
                     }
                 }
                 item::isc_info_user_names => {
