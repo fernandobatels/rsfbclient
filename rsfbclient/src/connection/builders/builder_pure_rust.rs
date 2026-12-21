@@ -120,6 +120,13 @@ impl PureRustConnectionBuilder {
         self
     }
 
+    /// Initial schema search path (`isc_dpb_search_path`, Firebird 6+).
+    /// Follows Firebird SQL identifier list syntax, e.g. `"APP, PUBLIC"`.
+    pub fn search_path<S: Into<String>>(&mut self, path: S) -> &mut Self {
+        self.0.attachment_conf.search_path = Some(path.into());
+        self
+    }
+
     /// Disabled the database triggers
     pub fn no_db_triggers(&mut self) -> &mut Self {
         self.0.no_db_triggers = true;
@@ -184,6 +191,10 @@ impl PureRustConnectionBuilder {
 
         if let Some(role) = settings.role_name {
             self.role(role);
+        }
+
+        if let Some(search_path) = settings.search_path {
+            self.search_path(search_path);
         }
 
         Ok(self)

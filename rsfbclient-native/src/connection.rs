@@ -246,6 +246,7 @@ pub struct NativeFbAttachmentConfig {
     pub db_name: String,
     pub user: String,
     pub role_name: Option<String>,
+    pub search_path: Option<String>,
     pub remote: Option<RemoteConfig>,
 }
 
@@ -355,7 +356,7 @@ impl<T: LinkageMarker> FirebirdClientDbOps for NativeFbClient<T> {
         dialect: Dialect,
         no_db_triggers: bool,
     ) -> Result<NativeDbHandle, FbError> {
-        let (mut dpb, conn_string) = self.build_dpb(config, dialect);
+        let (mut dpb, conn_string) = self.build_dpb(config, dialect)?;
         let mut handle = 0;
 
         if no_db_triggers {
@@ -435,7 +436,7 @@ impl<T: LinkageMarker> FirebirdClientDbOps for NativeFbClient<T> {
         page_size: Option<u32>,
         dialect: Dialect,
     ) -> Result<NativeDbHandle, FbError> {
-        let (mut dpb, conn_string) = self.build_dpb(config, dialect);
+        let (mut dpb, conn_string) = self.build_dpb(config, dialect)?;
         let mut handle = 0;
 
         if let Some(ps) = page_size {
@@ -851,7 +852,8 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
                     )?
                 };
                 if is_array {
-                    buffer.set_array_origin(ArrayOrigin::from_names(
+                    buffer.set_array_origin(ArrayOrigin::from_qualified_names(
+                        names.relation_schema,
                         names.relation.unwrap_or_default(),
                         names.field.unwrap_or_default(),
                     ));
@@ -1264,6 +1266,7 @@ impl<T: LinkageMarker> NativeFbClient<T> {
             if origins {
                 request.extend([
                     ibase::isc_info_sql_relation as c_char,
+                    ibase::isc_info_sql_relation_schema as c_char,
                     ibase::isc_info_sql_field as c_char,
                 ]);
             }
@@ -1301,7 +1304,7 @@ impl<T: LinkageMarker> NativeFbClient<T> {
         &mut self,
         config: &NativeFbAttachmentConfig,
         dialect: Dialect,
-    ) -> (Vec<u8>, String) {
+    ) -> Result<(Vec<u8>, String), FbError> {
         let user = &config.user;
         let mut password = None;
         let db_name = &config.db_name;
@@ -1356,13 +1359,42 @@ impl<T: LinkageMarker> NativeFbClient<T> {
                 dpb.extend(role.bytes());
             }
 
+            if let Some(search_path) = &config.search_path {
+                append_dpb_search_path(&mut dpb, search_path)?;
+            }
+
             dpb.extend(&[ibase::isc_dpb_sql_dialect as u8, 1 as u8]);
             dpb.extend(&[dialect as u8]);
 
             dpb
         };
 
-        (dpb, conn_string)
+        Ok((dpb, conn_string))
+    }
+}
+
+fn append_dpb_search_path(dpb: &mut Vec<u8>, search_path: &str) -> Result<(), FbError> {
+    let len = u8::try_from(search_path.len())
+        .map_err(|_| "Search path exceeds 255 bytes in native DPB v1")?;
+    dpb.extend_from_slice(&[ibase::isc_dpb_search_path as u8, len]);
+    dpb.extend_from_slice(search_path.as_bytes());
+    Ok(())
+}
+
+#[cfg(test)]
+mod dpb_tests {
+    use super::*;
+
+    #[test]
+    fn encodes_search_path_and_rejects_oversized_values() {
+        let mut dpb = Vec::new();
+        append_dpb_search_path(&mut dpb, "APP, PUBLIC").unwrap();
+        let mut expected = vec![ibase::isc_dpb_search_path as u8, 11];
+        expected.extend_from_slice(b"APP, PUBLIC");
+        assert_eq!(dpb, expected);
+
+        let too_long = "A".repeat(256);
+        assert!(append_dpb_search_path(&mut Vec::new(), &too_long).is_err());
     }
 }
 
