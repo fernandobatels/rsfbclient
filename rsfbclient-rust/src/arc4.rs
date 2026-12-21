@@ -79,9 +79,21 @@ pub struct CryptStream<S> {
 
 impl<S> CryptStream<S> {
     pub fn new(stream: S, cipher: WireCipher, buf_len: usize) -> Self {
+        Self::new_directional(stream, cipher.clone(), cipher, buf_len)
+    }
+
+    /// Wrap `stream` with independent decrypt (`read_cipher`) and encrypt
+    /// (`write_cipher`) instances, as used by Firebird 6 asymmetric wire
+    /// encryption (`TAG_ASYMMETRIC`).
+    pub fn new_directional(
+        stream: S,
+        read_cipher: WireCipher,
+        write_cipher: WireCipher,
+        buf_len: usize,
+    ) -> Self {
         Self {
-            read_rc4: Box::new(cipher.clone()),
-            write_rc4: Arc::new(Mutex::new(cipher)),
+            read_rc4: Box::new(read_cipher),
+            write_rc4: Arc::new(Mutex::new(write_cipher)),
             enc_buf: vec![0; buf_len].into_boxed_slice(),
             stream,
         }

@@ -17,7 +17,8 @@ use crate::{
     xsqlda::{XSqlVar, XSQLDA_DESCRIBE_VARS},
 };
 use rsfbclient_core::{
-    charset::OCTETS_CHARSET_ID, ibase, Charset, Column, Dialect, FbError, FreeStmtOp, SqlType, TrOp,
+    charset::OCTETS_CHARSET_ID, ibase, Charset, Column, CursorScroll, Dialect, FbError, FreeStmtOp,
+    SqlType, TrOp,
 };
 
 /// Buffer length to use in the connection
@@ -115,6 +116,10 @@ pub fn connect(
         uid.put_u8(wire_crypt.len() as u8);
         uid.put(wire_crypt.as_bytes());
 
+        uid.put_u8(Cnct::AsymmCrypt as u8);
+        uid.put_u8(4);
+        uid.put_slice(&1u32.to_le_bytes());
+
         // System username
         uid.put_u8(Cnct::User as u8);
         uid.put_u8(username.len() as u8);
@@ -180,6 +185,35 @@ pub fn attach(
     auth_plugin: Option<&AuthPlugin>,
     srp_key: &[u8; 32],
 ) -> Result<Bytes, FbError> {
+    attach_with_search_path(
+        db_name,
+        user,
+        pass,
+        protocol,
+        charset,
+        role_name,
+        None,
+        dialect,
+        no_db_triggers,
+        auth_plugin,
+        srp_key,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attach_with_search_path(
+    db_name: &str,
+    user: &str,
+    pass: &str,
+    protocol: ProtocolVersion,
+    charset: Charset,
+    role_name: Option<&str>,
+    search_path: Option<&str>,
+    dialect: Dialect,
+    no_db_triggers: bool,
+    auth_plugin: Option<&AuthPlugin>,
+    srp_key: &[u8; 32],
+) -> Result<Bytes, FbError> {
     let dpb = build_dpb(
         user,
         pass,
@@ -187,6 +221,7 @@ pub fn attach(
         charset,
         None,
         role_name,
+        search_path,
         dialect,
         no_db_triggers,
         auth_plugin,
@@ -218,6 +253,35 @@ pub fn create(
     auth_plugin: Option<&AuthPlugin>,
     srp_key: &[u8; 32],
 ) -> Result<Bytes, FbError> {
+    create_with_search_path(
+        db_name,
+        user,
+        pass,
+        protocol,
+        charset,
+        page_size,
+        role_name,
+        None,
+        dialect,
+        auth_plugin,
+        srp_key,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_with_search_path(
+    db_name: &str,
+    user: &str,
+    pass: &str,
+    protocol: ProtocolVersion,
+    charset: Charset,
+    page_size: Option<u32>,
+    role_name: Option<&str>,
+    search_path: Option<&str>,
+    dialect: Dialect,
+    auth_plugin: Option<&AuthPlugin>,
+    srp_key: &[u8; 32],
+) -> Result<Bytes, FbError> {
     let dpb = build_dpb(
         user,
         pass,
@@ -225,6 +289,7 @@ pub fn create(
         charset,
         page_size,
         role_name,
+        search_path,
         dialect,
         false,
         auth_plugin,
@@ -244,6 +309,7 @@ pub fn create(
 }
 
 /// Dpb builder
+#[allow(clippy::too_many_arguments)]
 fn build_dpb(
     user: &str,
     pass: &str,
@@ -251,6 +317,7 @@ fn build_dpb(
     charset: Charset,
     page_size: Option<u32>,
     role_name: Option<&str>,
+    search_path: Option<&str>,
     dialect: Dialect,
     no_db_triggers: bool,
     auth_plugin: Option<&AuthPlugin>,
@@ -281,6 +348,13 @@ fn build_dpb(
         params.push(DpbData {
             tag: ibase::isc_dpb_sql_role_name as u8,
             data: role.as_bytes().into(),
+        });
+    }
+
+    if let Some(search_path) = search_path {
+        params.push(DpbData {
+            tag: ibase::isc_dpb_search_path as u8,
+            data: search_path.as_bytes().into(),
         });
     }
 
@@ -722,12 +796,18 @@ pub fn free_statement(stmt_handle: u32, op: FreeStmtOp) -> Bytes {
 /// (`P_SQLDATA` in protocol.cpp): a server at protocol >= 16 *blocks* reading
 /// them, and one below rejects them, so they must follow the negotiated
 /// version exactly.
-fn put_execute_tail(req: &mut BytesMut, version: ProtocolVersion, inline_blob_size: u32) {
+fn put_execute_tail(
+    req: &mut BytesMut,
+    version: ProtocolVersion,
+    timeout_ms: u32,
+    cursor_flags: u32,
+    inline_blob_size: u32,
+) {
     if version >= ProtocolVersion::V16 {
-        req.put_u32(0); // p_sqldata_timeout: 0 = no statement timeout
+        req.put_u32(timeout_ms); // p_sqldata_timeout (ms, 0 = session default)
     }
     if version >= ProtocolVersion::V18 {
-        req.put_u32(0); // p_sqldata_cursor_flags: none (no scrollable cursor)
+        req.put_u32(cursor_flags); // p_sqldata_cursor_flags
     }
     if version >= ProtocolVersion::V19 {
         // p_sqldata_inline_blob_size: blobs up to this many bytes (data plus
@@ -747,6 +827,29 @@ pub fn execute(
     version: ProtocolVersion,
     inline_blob_size: u32,
 ) -> Bytes {
+    execute_with_options(
+        tr_handle,
+        stmt_handle,
+        input_blr,
+        input_data,
+        version,
+        0,
+        0,
+        inline_blob_size,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_with_options(
+    tr_handle: u32,
+    stmt_handle: u32,
+    input_blr: &[u8],
+    input_data: &[u8],
+    version: ProtocolVersion,
+    timeout_ms: u32,
+    cursor_flags: u32,
+    inline_blob_size: u32,
+) -> Bytes {
     let mut req = BytesMut::with_capacity(48 + input_blr.len() + input_data.len());
 
     req.put_u32(WireOp::Execute as u32);
@@ -759,7 +862,13 @@ pub fn execute(
 
     req.put_slice(input_data);
 
-    put_execute_tail(&mut req, version, inline_blob_size);
+    put_execute_tail(
+        &mut req,
+        version,
+        timeout_ms,
+        cursor_flags,
+        inline_blob_size,
+    );
 
     req.freeze()
 }
@@ -772,6 +881,31 @@ pub fn execute2(
     input_data: &[u8],
     output_blr: &[u8],
     version: ProtocolVersion,
+    inline_blob_size: u32,
+) -> Bytes {
+    execute2_with_options(
+        tr_handle,
+        stmt_handle,
+        input_blr,
+        input_data,
+        output_blr,
+        version,
+        0,
+        0,
+        inline_blob_size,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute2_with_options(
+    tr_handle: u32,
+    stmt_handle: u32,
+    input_blr: &[u8],
+    input_data: &[u8],
+    output_blr: &[u8],
+    version: ProtocolVersion,
+    timeout_ms: u32,
+    cursor_flags: u32,
     inline_blob_size: u32,
 ) -> Bytes {
     let mut req =
@@ -790,7 +924,13 @@ pub fn execute2(
     req.put_wire_bytes(output_blr);
     req.put_u32(0); // Output message number
 
-    put_execute_tail(&mut req, version, inline_blob_size);
+    put_execute_tail(
+        &mut req,
+        version,
+        timeout_ms,
+        cursor_flags,
+        inline_blob_size,
+    );
 
     req.freeze()
 }
@@ -804,6 +944,29 @@ pub fn fetch(stmt_handle: u32, blr: &[u8], count: u32) -> Bytes {
     req.put_wire_bytes(blr);
     req.put_u32(0); // Message number
     req.put_u32(count); // Message count: request a batch of rows in a single round-trip
+
+    req.freeze()
+}
+
+/// Scrollable cursor fetch request (`op_fetch_scroll`, wire protocol 18+).
+pub fn fetch_scroll(stmt_handle: u32, blr: &[u8], scroll: CursorScroll) -> Bytes {
+    let (op, pos) = match scroll {
+        CursorScroll::Next => (0u32, 0i32),
+        CursorScroll::Prior => (1, 0),
+        CursorScroll::First => (2, 0),
+        CursorScroll::Last => (3, 0),
+        CursorScroll::Absolute(n) => (4, n),
+        CursorScroll::Relative(n) => (5, n),
+    };
+    let mut req = BytesMut::with_capacity(28 + blr.len());
+
+    req.put_u32(WireOp::FetchScroll as u32);
+    req.put_u32(stmt_handle);
+    req.put_wire_bytes(blr);
+    req.put_u32(0); // Message number
+    req.put_u32(1); // Fetch 1 row to keep server and client cursor positions aligned
+    req.put_u32(op);
+    req.put_i32(pos);
 
     req.freeze()
 }
@@ -2486,6 +2649,21 @@ mod tests {
         assert!(ProtocolVersion::V16 > ProtocolVersion::V13);
     }
 
+    #[test]
+    fn connect_advertises_asymmetric_wire_crypt_support() {
+        let pkt = connect(
+            WireOp::Attach,
+            "test.fdb",
+            "SYSDBA",
+            "user",
+            "host",
+            &[1; 32],
+            20,
+        );
+        let expected = [Cnct::AsymmCrypt as u8, 4, 1, 0, 0, 0];
+        assert!(pkt.windows(expected.len()).any(|w| w == expected));
+    }
+
     /// P_SQLST (protocol.cpp): protocol 20 (`PROTOCOL_PREPARE_FLAG`) adds a
     /// trailing `p_sqlst_flags` (`xdr_short`) to `op_prepare_statement` and
     /// `op_exec_immediate`. Earlier protocols omit it.
@@ -2554,6 +2732,41 @@ mod tests {
         let off = execute(1, 2, &blr, &data, ProtocolVersion::V19, 0);
         assert_eq!(off.len(), n + 12);
         assert_eq!(&off[n + 8..], &[0, 0, 0, 0]);
+
+        // Statement timeout (p_sqldata_timeout) is encoded at protocol 16+.
+        let timed = execute_with_options(1, 2, &blr, &data, ProtocolVersion::V16, 5_000, 0, 0);
+        assert_eq!(&timed[..n], &base[..]);
+        assert_eq!(&timed[n..], &5_000u32.to_be_bytes());
+
+        let timed2 =
+            execute2_with_options(1, 2, &blr, &data, &blr, ProtocolVersion::V20, 2_500, 0, 512);
+        assert_eq!(&timed2[..m], &base2[..]);
+        assert_eq!(&timed2[m..m + 4], &2_500u32.to_be_bytes());
+        assert_eq!(&timed2[m + 4..m + 8], &0u32.to_be_bytes());
+        assert_eq!(&timed2[m + 8..m + 12], &512u32.to_be_bytes());
+    }
+
+    #[test]
+    fn fetch_scroll_encodes_operation_and_signed_position() {
+        let blr = [1u8, 2, 3];
+        for (scroll, expected_op, expected_pos) in [
+            (CursorScroll::Next, 0u32, 0i32),
+            (CursorScroll::Prior, 1, 0),
+            (CursorScroll::First, 2, 0),
+            (CursorScroll::Last, 3, 0),
+            (CursorScroll::Absolute(5), 4, 5),
+            (CursorScroll::Relative(-3), 5, -3),
+        ] {
+            let mut pkt = fetch_scroll(42, &blr, scroll);
+            assert_eq!(pkt.get_u32().unwrap(), WireOp::FetchScroll as u32);
+            assert_eq!(pkt.get_u32().unwrap(), 42);
+            assert_eq!(pkt.get_wire_bytes().unwrap().as_ref(), &blr);
+            assert_eq!(pkt.get_u32().unwrap(), 0);
+            assert_eq!(pkt.get_u32().unwrap(), 1);
+            assert_eq!(pkt.get_u32().unwrap(), expected_op);
+            assert_eq!(pkt.get_i32().unwrap(), expected_pos);
+            assert!(pkt.is_empty());
+        }
     }
 
     #[test]
@@ -2872,6 +3085,7 @@ mod page_size_tests {
                 rsfbclient_core::charset::UTF_8,
                 Some(size),
                 None,
+                None,
                 Dialect::D3,
                 false,
                 None,
@@ -2883,6 +3097,51 @@ mod page_size_tests {
             assert_eq!(dpb[2], 4);
             assert_eq!(&dpb[3..7], &size.to_le_bytes());
         }
+    }
+
+    #[test]
+    fn search_path_is_encoded_in_dpb() {
+        let sp = "TENANT1, PUBLIC";
+        let dpb = build_dpb(
+            "SYSDBA",
+            "test",
+            ProtocolVersion::V20,
+            rsfbclient_core::charset::UTF_8,
+            None,
+            None,
+            Some(sp),
+            Dialect::D3,
+            false,
+            None,
+            &[0; 32],
+        )
+        .unwrap();
+        assert_eq!(dpb[0], ibase::isc_dpb_version1 as u8);
+        let mut expected = vec![ibase::isc_dpb_search_path as u8, sp.len() as u8];
+        expected.extend_from_slice(sp.as_bytes());
+        assert!(dpb.windows(expected.len()).any(|w| w == expected));
+
+        // Values longer than 255 bytes switch the DPB to version 2 with u32 lengths.
+        let long_sp = "S".repeat(300);
+        let dpb2 = build_dpb(
+            "SYSDBA",
+            "test",
+            ProtocolVersion::V20,
+            rsfbclient_core::charset::UTF_8,
+            None,
+            None,
+            Some(&long_sp),
+            Dialect::D3,
+            false,
+            None,
+            &[0; 32],
+        )
+        .unwrap();
+        assert_eq!(dpb2[0], ibase::isc_dpb_version2 as u8);
+        let mut expected2 = vec![ibase::isc_dpb_search_path as u8];
+        expected2.extend_from_slice(&(long_sp.len() as u32).to_le_bytes());
+        expected2.extend_from_slice(long_sp.as_bytes());
+        assert!(dpb2.windows(expected2.len()).any(|w| w == expected2));
     }
 }
 

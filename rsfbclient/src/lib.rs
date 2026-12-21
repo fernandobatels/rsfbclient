@@ -196,14 +196,14 @@ pub use crate::{
     },
     events::RemoteEventsManager,
     query::{Execute, PlanRead, Queryable, RowsWithPlan},
-    statement::Statement,
+    statement::{ScrollableCursor, Statement},
     transaction::{SimpleTransaction, Transaction},
     utils::{EngineVersion, SystemInfos},
 };
 pub use rsfbclient_core::{
-    Column, ColumnDesc, ColumnToVal, Dialect, ExternalPsqlContext, FbError, FbTimestamp, FromRow,
-    IntoParam, IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics, SqlType,
-    StatementDescription, StmtPlan, StmtType, ZonedTime, ZonedTimestamp,
+    Column, ColumnDesc, ColumnToVal, CursorScroll, Dialect, ExternalPsqlContext, FbError,
+    FbTimestamp, FromRow, IntoParam, IntoParams, ParameterDesc, ParamsType, Row, SqlDiagnostics,
+    SqlType, StatementDescription, StmtPlan, StmtType, ZonedTime, ZonedTimestamp,
 };
 
 pub use rsfbclient_core::DatabaseIdentity;

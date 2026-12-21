@@ -708,6 +708,7 @@ fn runaway(what: String) -> FbError {
 pub(crate) struct ColumnNames {
     pub alias: Option<String>,
     pub relation: Option<String>,
+    pub relation_schema: Option<String>,
     pub field: Option<String>,
 }
 
@@ -764,15 +765,20 @@ pub(crate) fn parse_column_names(
             }
             ibase::isc_info_sql_alias
             | ibase::isc_info_sql_relation
+            | ibase::isc_info_sql_relation_schema
             | ibase::isc_info_sql_field => {
                 let column = column.ok_or("Native column name has no column index")?;
                 let target = match item as u32 {
                     ibase::isc_info_sql_relation => &mut names[column].relation,
+                    ibase::isc_info_sql_relation_schema => &mut names[column].relation_schema,
                     ibase::isc_info_sql_field => &mut names[column].field,
                     _ => &mut names[column].alias,
                 };
                 *target = Some(charset.decode(value)?);
             }
+            // Older servers return isc_info_error for unknown tags such as
+            // isc_info_sql_relation_schema (Firebird 6+).
+            ibase::isc_info_error => {}
             _ => return Err(format!("Unexpected native column-name metadata item {item}").into()),
         }
     }
@@ -954,5 +960,36 @@ mod tests {
         value(&mut bytes, 19, &[0xd0]);
         bytes.push(1);
         assert!(parse_aliases(&bytes, &mut [None]).is_err());
+    }
+
+    #[test]
+    fn parses_relation_schema_and_ignores_info_error() {
+        let mut fb6 = header(1);
+        value(&mut fb6, 9, &1u32.to_le_bytes());
+        value(&mut fb6, 19, b"ARR");
+        value(&mut fb6, 17, b"T1");
+        value(&mut fb6, ibase::isc_info_sql_relation_schema as u8, b"APP");
+        value(&mut fb6, 16, b"ARR");
+        fb6.extend([8, 1]);
+        let mut names = vec![ColumnNames::default()];
+        assert!(!parse_column_names(&fb6, &mut names, &rsfbclient_core::charset::UTF_8).unwrap());
+        assert_eq!(names[0].relation_schema.as_deref(), Some("APP"));
+        assert!(names[0].complete(true));
+
+        let mut fb5 = header(1);
+        value(&mut fb5, 9, &1u32.to_le_bytes());
+        value(&mut fb5, 19, b"ARR");
+        value(&mut fb5, 17, b"T1");
+        value(
+            &mut fb5,
+            ibase::isc_info_error as u8,
+            &[ibase::isc_info_sql_relation_schema as u8, 1, 0, 0, 0],
+        );
+        value(&mut fb5, 16, b"ARR");
+        fb5.extend([8, 1]);
+        let mut names = vec![ColumnNames::default()];
+        assert!(!parse_column_names(&fb5, &mut names, &rsfbclient_core::charset::UTF_8).unwrap());
+        assert_eq!(names[0].relation_schema, None);
+        assert!(names[0].complete(true));
     }
 }
