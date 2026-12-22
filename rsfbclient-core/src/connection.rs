@@ -110,6 +110,14 @@ pub trait FirebirdClientSqlOps {
         Err("This client does not support table reservation".into())
     }
 
+    /// Read the numbers of an existing transaction without changing its state.
+    fn transaction_info(
+        &mut self,
+        _tr_handle: &mut Self::TrHandle,
+    ) -> Result<crate::TransactionInfo, FbError> {
+        Err("This client does not support transaction information".into())
+    }
+
     /// Commit / Rollback a transaction
     fn transaction_operation(
         &mut self,

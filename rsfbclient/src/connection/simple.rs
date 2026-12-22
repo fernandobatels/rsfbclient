@@ -435,6 +435,18 @@ impl SimpleConnection {
         }
     }
 
+    /// See [`Connection::transaction_info`](crate::Connection::transaction_info).
+    pub fn transaction_info(&mut self) -> Result<crate::TransactionInfo, FbError> {
+        match &mut self.inner {
+            #[cfg(feature = "linking")]
+            TypeConnectionContainer::NativeDynLink(c) => c.transaction_info(),
+            #[cfg(feature = "dynamic_loading")]
+            TypeConnectionContainer::NativeDynLoad(c) => c.transaction_info(),
+            #[cfg(feature = "pure_rust")]
+            TypeConnectionContainer::PureRust(c) => c.transaction_info(),
+        }
+    }
+
     /// The database information a health check reads. See [`Connection::database_info`](crate::Connection::database_info).
     pub fn database_info(&mut self) -> Result<rsfbclient_core::dbinfo::DbInfo, FbError> {
         match &mut self.inner {

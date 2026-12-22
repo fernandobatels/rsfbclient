@@ -654,16 +654,16 @@ parse_functions! {
     //         arg3: ::std::os::raw::c_short,
     //     );
     // }
-    // extern "C" {
-    //     pub fn isc_transaction_info(
-    //         arg1: *mut ISC_STATUS,
-    //         arg2: *mut isc_tr_handle,
-    //         arg3: ::std::os::raw::c_short,
-    //         arg4: *const ISC_SCHAR,
-    //         arg5: ::std::os::raw::c_short,
-    //         arg6: *mut ISC_SCHAR,
-    //     ) -> ISC_STATUS;
-    // }
+    extern "system" {
+        pub fn isc_transaction_info(
+            arg1: *mut ISC_STATUS,
+            arg2: *mut isc_tr_handle,
+            arg3: ::std::os::raw::c_short,
+            arg4: *const ISC_SCHAR,
+            arg5: ::std::os::raw::c_short,
+            arg6: *mut ISC_SCHAR,
+        ) -> ISC_STATUS;
+    }
     // extern "C" {
     //     pub fn isc_transact_request(
     //         arg1: *mut ISC_STATUS,

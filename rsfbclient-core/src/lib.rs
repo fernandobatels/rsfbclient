@@ -18,6 +18,9 @@ pub mod services;
 mod sql_params;
 mod statement_info;
 mod transaction;
+#[doc(hidden)]
+pub mod transaction_info;
+pub use transaction_info::TransactionInfo;
 
 pub use array::*;
 pub use blob::*;
