@@ -228,6 +228,18 @@ impl<C: FirebirdClient> Connection<C> {
         rsfbclient_core::parse_limbo_ids(&buffer)
     }
 
+    /// Read the current default transaction's numbers (Firebird 2.5+).
+    ///
+    /// Use this after starting a transaction. An absent transaction is an
+    /// error. This method never starts, commits or replaces a transaction.
+    pub fn transaction_info(&mut self) -> Result<crate::TransactionInfo, FbError> {
+        let tr = self
+            .def_tr
+            .as_mut()
+            .ok_or("No active default transaction")?;
+        self.cli.transaction_info(&mut tr.handle)
+    }
+
     /// The database information a health check reads (page size, ODS, the
     /// transaction counters, sweep interval, forced writes, buffers, I/O
     /// counters, limbo ids, attachments' users), in one request

@@ -213,6 +213,21 @@ pub struct StmtHandleData {
 }
 
 impl RustFbClient {
+    fn read_info(
+        &mut self,
+        op: WireOp,
+        handle: u32,
+        items: &[u8],
+        size: usize,
+    ) -> Result<Bytes, FbError> {
+        let connection = self.conn.as_mut().ok_or("Firebird is not attached")?;
+        let buffer_len = u16::try_from(size).map_err(|_| "Info buffer is too large")?;
+        let request = info_request(op, handle, items, u32::from(buffer_len));
+        connection.socket.write_all(&request)?;
+        connection.socket.flush()?;
+        Ok(connection.read_response()?.data)
+    }
+
     ///Construct a new instance of the pure rust client
     pub fn new(charset: Charset) -> Self {
         Self {
@@ -343,14 +358,7 @@ impl FirebirdClientDbOps for RustFbClient {
         items: &[u8],
         buffer: &mut [u8],
     ) -> Result<(), FbError> {
-        let connection = self.conn.as_mut().ok_or("Firebird is not attached")?;
-        let buffer_len = u32::from(
-            u16::try_from(buffer.len()).map_err(|_| "Database info buffer is too large")?,
-        );
-        let request = info_request(WireOp::InfoDatabase, handle.0, items, buffer_len);
-        connection.socket.write_all(&request)?;
-        connection.socket.flush()?;
-        let data = connection.read_response()?.data;
+        let data = self.read_info(WireOp::InfoDatabase, handle.0, items, buffer.len())?;
         let destination = buffer
             .get_mut(..data.len())
             .ok_or("Firebird returned too much database information")?;
@@ -548,6 +556,16 @@ impl FirebirdClientSqlOps for RustFbClient {
         let conn = self.conn.as_mut().ok_or("Firebird is not attached")?;
         let table = conn.charset.encode(table)?;
         conn.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
+    }
+
+    fn transaction_info(
+        &mut self,
+        tr_handle: &mut Self::TrHandle,
+    ) -> Result<TransactionInfo, FbError> {
+        use rsfbclient_core::transaction_info::{decode, BUFFER_LEN, ITEMS};
+
+        let data = self.read_info(WireOp::InfoTransaction, tr_handle.0, &ITEMS, BUFFER_LEN)?;
+        decode(&data)
     }
 
     fn transaction_operation(

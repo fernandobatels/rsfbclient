@@ -38,6 +38,23 @@ pub struct NativeTransaction<T: LinkageMarker> {
 }
 
 impl<T: LinkageMarker> NativeTransaction<T> {
+    fn require_active(&self) -> Result<(), FbError> {
+        if self.handle == 0 || self.state != TransactionState::Active {
+            return Err("Transaction is not active".into());
+        }
+        Ok(())
+    }
+
+    /// Read transaction numbers for a single active attachment. A distributed
+    /// transaction has a distinct transaction ID for each participant.
+    pub fn transaction_info(&mut self) -> Result<TransactionInfo, FbError> {
+        self.require_active()?;
+        if self.databases.len() != 1 {
+            return Err("Transaction information requires a single database".into());
+        }
+        self.client.transaction_info(&mut self.handle)
+    }
+
     /// Attach all participants and start one transaction with a shared TPB.
     /// Failure releases attachments already opened. No database is created.
     pub fn start(
@@ -138,9 +155,7 @@ impl<T: LinkageMarker> NativeTransaction<T> {
         F: FnMut(Vec<Column>) -> Result<(), FbError>,
     {
         self.validate_database(database)?;
-        if self.handle == 0 || self.state != TransactionState::Active {
-            return Err("Transaction is not active".into());
-        }
+        self.require_active()?;
         let (kind, mut statement) = self.client.prepare_statement(
             &mut self.databases[database],
             &mut self.handle,

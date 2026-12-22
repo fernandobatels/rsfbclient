@@ -670,6 +670,29 @@ impl<T: LinkageMarker> FirebirdClientSqlOps for NativeFbClient<T> {
         self.begin_transaction_with_buffer(db_handle, &confs.parameter_buffer_reserving(&table)?)
     }
 
+    fn transaction_info(
+        &mut self,
+        tr_handle: &mut Self::TrHandle,
+    ) -> Result<rsfbclient_core::TransactionInfo, FbError> {
+        use rsfbclient_core::transaction_info::{decode, BUFFER_LEN, ITEMS};
+
+        let mut buffer = [0; BUFFER_LEN];
+        let rc = unsafe {
+            self.ibase.isc_transaction_info()(
+                self.status.as_mut_ptr(),
+                tr_handle,
+                ITEMS.len() as i16,
+                ITEMS.as_ptr().cast(),
+                buffer.len() as i16,
+                buffer.as_mut_ptr().cast(),
+            )
+        };
+        if rc != 0 {
+            return Err(self.status.as_error(&self.ibase));
+        }
+        decode(&buffer)
+    }
+
     fn transaction_operation(
         &mut self,
         tr_handle: &mut Self::TrHandle,

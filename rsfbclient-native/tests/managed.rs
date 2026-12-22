@@ -620,3 +620,22 @@ fn finite_event_wait_commit_rollback_rearm_and_disconnect() -> TestResult {
     assert!(events.wait(Duration::from_secs(3))?);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires explicit native Firebird test environment"]
+fn transaction_info_follows_a_single_active_handle() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut tx = fixture.start(false, false)?;
+    let info = tx.transaction_info()?;
+    assert_eq!(
+        info.id.to_string(),
+        scalar(&mut tx, 0, "select current_transaction from rdb$database")?
+    );
+    assert_eq!(info, tx.transaction_info()?);
+    tx.rollback()?;
+    assert!(tx.transaction_info().is_err());
+    let mut distributed = fixture.start(true, false)?;
+    assert!(distributed.transaction_info().is_err());
+    distributed.rollback()?;
+    Ok(())
+}

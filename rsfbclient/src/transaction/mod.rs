@@ -44,6 +44,11 @@ impl<'c, C: FirebirdClient> Transaction<'c, C> {
         Ok(Transaction { data, conn })
     }
 
+    /// Read this transaction's numbers without running SQL (Firebird 2.5+).
+    pub fn transaction_info(&mut self) -> Result<crate::TransactionInfo, FbError> {
+        self.conn.cli.transaction_info(&mut self.data.handle)
+    }
+
     /// Commit the current transaction changes
     pub fn commit(mut self) -> Result<(), FbError> {
         let result = self.data.commit(self.conn);

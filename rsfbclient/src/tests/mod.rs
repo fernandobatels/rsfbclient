@@ -131,6 +131,7 @@ mod query_pages;
 mod row;
 mod services;
 mod transaction;
+mod transaction_info;
 
 mod cancellation;
 mod extended_scalars;
